@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import shutil
 import subprocess
 import tempfile
@@ -11,6 +12,8 @@ from pathlib import Path
 from picosvg.svg import SVG
 
 from iconfonter.config import FontConfig
+
+logger = logging.getLogger(__name__)
 
 
 class CompatBackendError(RuntimeError):
@@ -48,11 +51,15 @@ def normalize_with_compat_backend(svg_path: Path, config: FontConfig) -> str:
 
     try:
         result = run_inkscape_backend(svg_path, output_path, config)
+        if result.intermediate_path is not None:
+            logger.info("Compat backend produced %s", result.intermediate_path)
         pico = SVG.parse(str(output_path)).topicosvg()
         return pico.tostring()
     finally:
         if cleanup_dir:
             shutil.rmtree(work_dir, ignore_errors=True)
+        else:
+            logger.info("Preserved compat intermediate files in %s", work_dir)
 
 
 def run_inkscape_backend(svg_path: Path, output_path: Path, config: FontConfig) -> CompatResult:
