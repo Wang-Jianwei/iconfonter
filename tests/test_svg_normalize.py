@@ -1,5 +1,7 @@
 from pathlib import Path
 
+import pytest
+
 from iconfonter.config import FontConfig
 from iconfonter import svg_normalize
 
@@ -30,6 +32,20 @@ def test_analyze_svg_features_detects_evenodd(tmp_path: Path) -> None:
     features = svg_normalize.analyze_svg_features(svg_path)
 
     assert "evenodd" in features
+
+
+@pytest.mark.parametrize(
+    ("fixture_name", "feature_name"),
+    [
+        ("clipped.svg", "clipPath"),
+        ("patterned.svg", "pattern"),
+        ("image.svg", "image"),
+    ],
+)
+def test_analyze_svg_features_detects_complex_features(fixture_name: str, feature_name: str) -> None:
+    features = svg_normalize.analyze_svg_features(FIXTURES / fixture_name)
+
+    assert feature_name in features
 
 
 def test_normalize_svg_routes_to_compat_backend(monkeypatch, tmp_path: Path) -> None:

@@ -5,7 +5,15 @@ import subprocess
 import pytest
 
 from iconfonter.config import FontConfig
-from iconfonter.svg_compat import CompatBackendUnavailableError, normalize_with_compat_backend, run_inkscape_backend
+from iconfonter.svg_compat import (
+    CompatBackendOutputError,
+    CompatBackendUnavailableError,
+    _resolve_inkscape_command,
+    normalize_with_compat_backend,
+    run_inkscape_backend,
+)
+
+FIXTURES = Path(__file__).parent / "fixtures"
 
 
 def test_run_inkscape_backend_builds_command(monkeypatch, tmp_path: Path) -> None:
@@ -38,41 +46,54 @@ def test_run_inkscape_backend_raises_when_binary_missing(tmp_path: Path, monkeyp
     input_svg.write_text("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'></svg>", encoding="utf-8")
     output_svg = tmp_path / "output.svg"
 
-    monkeypatch.setattr("iconfonter.svg_compat.shutil.which", lambda _: None)
+    monkeypatch.setattr("iconfonter.svg_compat._resolve_inkscape_command", lambda: None)
 
     with pytest.raises(CompatBackendUnavailableError):
         run_inkscape_backend(input_svg, output_svg, FontConfig(svg_dir=tmp_path))
 
 
 def test_normalize_with_compat_backend_preserves_intermediate(monkeypatch, tmp_path: Path) -> None:
-        input_svg = tmp_path / "masked.svg"
-        input_svg.write_text("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'></svg>", encoding="utf-8")
-        temp_dir = tmp_path / "temp"
+    input_svg = tmp_path / "masked.svg"
+    input_svg.write_text("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'></svg>", encoding="utf-8")
+    temp_dir = tmp_path / "temp"
 
-        def fake_backend(svg_path, output_path, config):
-                output_path.write_text(
-                        "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'><path d='M0 0 L10 0 L10 10 Z'/></svg>",
-                        encoding="utf-8",
-                )
-                return type("CompatResultStub", (), {"intermediate_path": output_path})()
-
-        monkeypatch.setattr("iconfonter.svg_compat.run_inkscape_backend", fake_backend)
-
-        normalized = normalize_with_compat_backend(
-                input_svg,
-                FontConfig(svg_dir=tmp_path, temp_dir=temp_dir, keep_intermediate=True),
+    def fake_backend(svg_path, output_path, config):
+        output_path.write_text(
+            "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'><path d='M0 0 L10 0 L10 10 Z'/></svg>",
+            encoding="utf-8",
         )
+        return type("CompatResultStub", (), {"intermediate_path": output_path})()
 
-        assert "<path" in normalized
-        preserved = list((temp_dir / "iconfonter-compat").rglob("*.plain.svg"))
-        assert preserved
+    monkeypatch.setattr("iconfonter.svg_compat.run_inkscape_backend", fake_backend)
+
+    normalized = normalize_with_compat_backend(
+        input_svg,
+        FontConfig(svg_dir=tmp_path, temp_dir=temp_dir, keep_intermediate=True),
+    )
+
+    assert "<path" in normalized
+    preserved = list((temp_dir / "iconfonter-compat").rglob("*.plain.svg"))
+    assert preserved
 
 
-@pytest.mark.skipif(shutil.which("inkscape") is None, reason="Inkscape is not installed")
+def test_resolve_inkscape_command_falls_back_to_windows_paths(monkeypatch, tmp_path: Path) -> None:
+    fake_program_files = tmp_path / "Program Files"
+    fake_binary = fake_program_files / "Inkscape" / "bin" / "inkscape.exe"
+    fake_binary.parent.mkdir(parents=True)
+    fake_binary.write_text("", encoding="utf-8")
+
+    monkeypatch.setattr("iconfonter.svg_compat.shutil.which", lambda _: None)
+    monkeypatch.setenv("ProgramFiles", str(fake_program_files))
+    monkeypatch.setenv("ProgramFiles(x86)", str(tmp_path / "Program Files (x86)"))
+
+    assert _resolve_inkscape_command() == str(fake_binary)
+
+
+@pytest.mark.skipif(_resolve_inkscape_command() is None, reason="Inkscape is not installed")
 def test_run_inkscape_backend_real_file(tmp_path: Path) -> None:
-        input_svg = tmp_path / "masked.svg"
-        input_svg.write_text(
-                """
+    input_svg = tmp_path / "masked.svg"
+    input_svg.write_text(
+        """
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
     <defs>
         <mask id="cutout">
@@ -83,12 +104,32 @@ def test_run_inkscape_backend_real_file(tmp_path: Path) -> None:
     <rect x="10" y="10" width="80" height="80" mask="url(#cutout)" />
 </svg>
 """.strip(),
-                encoding="utf-8",
-        )
-        output_svg = tmp_path / "masked.plain.svg"
+        encoding="utf-8",
+    )
+    output_svg = tmp_path / "masked.plain.svg"
 
-        result = run_inkscape_backend(input_svg, output_svg, FontConfig(svg_dir=tmp_path))
+    result = run_inkscape_backend(input_svg, output_svg, FontConfig(svg_dir=tmp_path))
 
-        assert result.backend_name == "inkscape"
-        assert output_svg.exists()
-        assert "<svg" in result.normalized_svg
+    assert result.backend_name == "inkscape"
+    assert output_svg.exists()
+    assert "<svg" in result.normalized_svg
+
+
+@pytest.mark.skipif(_resolve_inkscape_command() is None, reason="Inkscape is not installed")
+@pytest.mark.parametrize("fixture_name", ["clipped.svg", "patterned.svg"])
+def test_normalize_with_compat_backend_handles_real_complex_vectors(fixture_name: str, tmp_path: Path) -> None:
+    svg_path = tmp_path / fixture_name
+    svg_path.write_text((FIXTURES / fixture_name).read_text(encoding="utf-8"), encoding="utf-8")
+
+    normalized = normalize_with_compat_backend(svg_path, FontConfig(svg_dir=tmp_path))
+
+    assert "<path" in normalized
+
+
+@pytest.mark.skipif(_resolve_inkscape_command() is None, reason="Inkscape is not installed")
+def test_normalize_with_compat_backend_rejects_bitmap_output(tmp_path: Path) -> None:
+    svg_path = tmp_path / "image.svg"
+    svg_path.write_text((FIXTURES / "image.svg").read_text(encoding="utf-8"), encoding="utf-8")
+
+    with pytest.raises(CompatBackendOutputError):
+        normalize_with_compat_backend(svg_path, FontConfig(svg_dir=tmp_path))

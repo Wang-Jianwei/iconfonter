@@ -77,7 +77,35 @@ def test_pipeline_routes_masked_svg_with_mocked_compat_backend(monkeypatch, tmp_
     assert (output_dir / "CompatIcons.ttf").exists()
 
 
-@pytest.mark.skipif(shutil.which("inkscape") is None, reason="Inkscape is not installed")
+@pytest.mark.parametrize("fixture_name", ["masked.svg", "clipped.svg", "patterned.svg", "image.svg"])
+def test_pipeline_routes_complex_svg_with_mocked_compat_backend(monkeypatch, tmp_path: Path, fixture_name: str) -> None:
+    fixtures = tmp_path / "fixtures"
+    fixtures.mkdir()
+    (fixtures / fixture_name).write_text(
+        (FIXTURES / fixture_name).read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+
+    compat_calls: list[str] = []
+
+    def fake_compat(svg_path, config):
+        compat_calls.append(svg_path.name)
+        return (
+            "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'>"
+            "<path d='M10 10 L90 10 L90 90 L10 90 Z' />"
+            "</svg>"
+        )
+
+    monkeypatch.setattr("iconfonter.svg_normalize.normalize_with_compat_backend", fake_compat)
+
+    output_dir = tmp_path / "dist"
+    run(FontConfig(svg_dir=fixtures, output_dir=output_dir, family_name="CompatRouted"))
+
+    assert compat_calls == [fixture_name]
+    assert (output_dir / "CompatRouted.ttf").exists()
+
+
+@pytest.mark.skipif(shutil.which("inkscape") is None and not Path(r"C:/Program Files/Inkscape/bin/inkscape.exe").exists(), reason="Inkscape is not installed")
 def test_pipeline_handles_real_masked_svg_with_inkscape(tmp_path: Path) -> None:
     fixtures = tmp_path / "fixtures"
     fixtures.mkdir()
@@ -90,3 +118,21 @@ def test_pipeline_handles_real_masked_svg_with_inkscape(tmp_path: Path) -> None:
     run(FontConfig(svg_dir=fixtures, output_dir=output_dir, family_name="CompatReal"))
 
     assert (output_dir / "CompatReal.ttf").exists()
+
+
+@pytest.mark.skipif(shutil.which("inkscape") is None and not Path(r"C:/Program Files/Inkscape/bin/inkscape.exe").exists(), reason="Inkscape is not installed")
+def test_pipeline_handles_bitmap_svg_gracefully_with_inkscape(tmp_path: Path) -> None:
+    fixtures = tmp_path / "fixtures"
+    fixtures.mkdir()
+    for fixture_name in ("home.svg", "image.svg"):
+        (fixtures / fixture_name).write_text(
+            (FIXTURES / fixture_name).read_text(encoding="utf-8"),
+            encoding="utf-8",
+        )
+
+    output_dir = tmp_path / "dist"
+    run(FontConfig(svg_dir=fixtures, output_dir=output_dir, family_name="CompatBitmap"))
+
+    ttfont = TTFont(str(output_dir / "CompatBitmap.ttf"))
+    cmap = ttfont.getBestCmap()
+    assert any(name == "home" for name in cmap.values())

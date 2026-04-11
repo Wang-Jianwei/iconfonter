@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import shutil
 import subprocess
 import tempfile
@@ -53,7 +54,12 @@ def normalize_with_compat_backend(svg_path: Path, config: FontConfig) -> str:
         result = run_inkscape_backend(svg_path, output_path, config)
         if result.intermediate_path is not None:
             logger.info("Compat backend produced %s", result.intermediate_path)
-        pico = SVG.parse(str(output_path)).topicosvg()
+        try:
+            pico = SVG.parse(str(output_path)).topicosvg()
+        except Exception as exc:
+            raise CompatBackendOutputError(
+                f"Compat backend output could not be converted to picosvg for {svg_path.name}: {exc}"
+            ) from exc
         return pico.tostring()
     finally:
         if cleanup_dir:
@@ -63,7 +69,7 @@ def normalize_with_compat_backend(svg_path: Path, config: FontConfig) -> str:
 
 
 def run_inkscape_backend(svg_path: Path, output_path: Path, config: FontConfig) -> CompatResult:
-    command = shutil.which("inkscape")
+    command = _resolve_inkscape_command()
     if command is None:
         raise CompatBackendUnavailableError("Inkscape executable was not found in PATH")
 
@@ -134,3 +140,23 @@ def _validate_svg_text(svg_text: str, output_path: Path) -> None:
 
 def _local_name(tag: str) -> str:
     return tag.rsplit("}", 1)[-1]
+
+
+def _resolve_inkscape_command() -> str | None:
+    command = shutil.which("inkscape")
+    if command is not None:
+        return command
+
+    if os.name != "nt":
+        return None
+
+    candidates = [
+        Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Inkscape" / "bin" / "inkscape.exe",
+        Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Inkscape" / "inkscape.exe",
+        Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "Inkscape" / "bin" / "inkscape.exe",
+        Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "Inkscape" / "inkscape.exe",
+    ]
+    for candidate in candidates:
+        if candidate.exists():
+            return str(candidate)
+    return None
