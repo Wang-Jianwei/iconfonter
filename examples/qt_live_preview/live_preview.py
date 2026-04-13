@@ -268,6 +268,7 @@ class LivePreviewWindow(QMainWindow):
         self._font_id = -1
         self._successful_builds = 0
         self._cards: dict[str, IconCard] = {}
+        self._source_state: tuple[tuple[str, int, int], ...] = ()
 
         self._cards_layout = FlowLayout(h_spacing=14, v_spacing=14)
         self._log = QTextEdit()
@@ -278,6 +279,7 @@ class LivePreviewWindow(QMainWindow):
         self._setup_window()
         self._setup_watchers()
         self._reload_cards()
+        self._source_state = _collect_input_state(self._svg_dir, self._config_file)
         self._schedule_rebuild("Initial build")
 
     def _setup_window(self) -> None:
@@ -438,13 +440,20 @@ class LivePreviewWindow(QMainWindow):
         self._status.showMessage(message, 4000)
 
     def _on_directory_changed(self) -> None:
-        self._refresh_watched_paths()
-        self._reload_cards()
-        self._schedule_rebuild("Directory changed")
+        self._handle_source_tree_change("Directory changed")
 
     def _on_file_changed(self) -> None:
+        self._handle_source_tree_change("Source file changed")
+
+    def _handle_source_tree_change(self, reason: str) -> None:
         self._refresh_watched_paths()
-        self._schedule_rebuild("Source file changed")
+        source_state = _collect_input_state(self._svg_dir, self._config_file)
+        if source_state == self._source_state:
+            return
+
+        self._source_state = source_state
+        self._reload_cards()
+        self._schedule_rebuild(reason)
 
     def _schedule_rebuild(self, reason: str) -> None:
         self._append_log(f"Queued rebuild: {reason}")
@@ -566,6 +575,26 @@ def _relative_luminance(color: QColor) -> float:
 
 def _iter_svg_files(svg_dir: Path) -> list[Path]:
     return sorted((path for path in svg_dir.rglob("*.svg") if path.is_file()), key=lambda path: _svg_source_name(svg_dir, path))
+
+
+def _collect_input_state(svg_dir: Path, config_file: Path) -> tuple[tuple[str, int, int], ...]:
+    entries: list[tuple[str, int, int]] = []
+    for path in _iter_svg_files(svg_dir):
+        try:
+            stat = path.stat()
+        except FileNotFoundError:
+            continue
+        entries.append((_svg_source_name(svg_dir, path), stat.st_mtime_ns, stat.st_size))
+
+    if config_file.exists():
+        try:
+            stat = config_file.stat()
+        except FileNotFoundError:
+            pass
+        else:
+            entries.append(("__config__", stat.st_mtime_ns, stat.st_size))
+
+    return tuple(entries)
 
 
 def _svg_source_name(svg_dir: Path, svg_path: Path) -> str:
