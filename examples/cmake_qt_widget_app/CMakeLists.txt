@@ -36,6 +36,7 @@ iconfonter_generate_font(
     OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated"
     CONFIG_FILE "${CMAKE_CURRENT_SOURCE_DIR}/icons.yaml"
     NAMESPACE Demo::Icons
+    FONT_CONTAINER "ttc"
     PYTHON_EXECUTABLE "${ICONFONTER_EXAMPLE_PYTHON_EXECUTABLE}"
 )
 

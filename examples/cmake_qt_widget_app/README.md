@@ -1,6 +1,6 @@
 # CMake Qt Widget 示例
 
-这个示例展示了一个小型 Qt Widgets 应用：让 CMake 在构建阶段调用 IconFonter，然后编译生成的头文件，并通过生成的 `.qrc` 文件嵌入生成的 TTF 字体。
+这个示例展示了一个小型 Qt Widgets 应用：让 CMake 在构建阶段调用 IconFonter，然后编译生成的头文件，并通过生成的 `.qrc` 文件嵌入生成的字体文件。
 
 ## 要求
 
@@ -28,9 +28,11 @@ cmake --build build/cmake_qt_widget_app
 
 字体生成阶段默认会使用 IconFonter 的自动并行 SVG 预处理。如果你需要固定工作线程数，可以在自己的 `iconfonter_generate_font(...)` 调用里传入 `PARALLEL_WORKERS <N>`。
 
+这个示例默认启用了 `FONT_CONTAINER ttc`，因此会生成一个同时包含 `Regular` 和 `Bold` face 的单个 TTC 文件，避免 Qt 在请求粗体时对图标做 synthetic bold。
+
 构建完成后，会在示例的构建目录下生成这些文件：
 
-- `generated/DemoIcons.ttf`
+- `generated/DemoIcons.ttc`
 - `generated/demoicons.h`
 - `generated/demoicons.cmake`
 - `generated/demoicons.qrc`

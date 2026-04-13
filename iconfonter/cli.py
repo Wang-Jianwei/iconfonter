@@ -23,6 +23,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--compatibility-mode", default="auto", choices=["auto", "pure", "compat"], help="SVG 兼容模式")
     parser.add_argument("--compat-backend", default="inkscape", help="复杂 SVG 的兼容后备后端（默认: inkscape）")
     parser.add_argument("--compat-timeout", type=int, default=15, help="兼容后备后端单文件超时秒数（默认: 15）")
+    parser.add_argument("--font-container", default="ttf", choices=["ttf", "ttc"], help="字体输出容器（默认: ttf；ttc 会打包 Regular/Bold 两个 face）")
     parser.add_argument("--parallel-workers", type=int, default=0, help="SVG 预处理并行工作线程数（默认: 0，表示自动）")
     parser.add_argument("--temp-dir", type=Path, help="兼容后备后端中间文件目录")
     parser.add_argument("--keep-intermediate", action="store_true", help="保留兼容后备后端生成的中间 SVG")
@@ -49,6 +50,7 @@ def main() -> int:
         output_dir=args.output,
         config_file=args.config,
         family_name=args.name,
+        font_container=args.font_container,
         upm=args.upm,
         start_codepoint=args.start_codepoint,
         mapping_file=args.mapping,

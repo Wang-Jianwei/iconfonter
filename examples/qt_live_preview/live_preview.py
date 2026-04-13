@@ -40,10 +40,8 @@ from PySide6.QtWidgets import (
 
 from iconfonter.codegen import generate_cmake_fragment, generate_cpp_header, generate_html_preview, generate_qt_resource
 from iconfonter.config import FontConfig, IconData, IconOverride
-from iconfonter.font_compiler import compile_ttf, save_ttf
 from iconfonter.icon_config import load_icon_config
-from iconfonter.pipeline import ProcessedIconResult, _apply_icon_config_defaults, _collect_svg_files, _resolve_glyph_name, load_or_create_codepoint_map, process_svg_file, resolve_parallel_workers, sanitize_glyph_name, validate_icon_overrides
-from iconfonter.ufo_builder import build_ufo
+from iconfonter.pipeline import ProcessedIconResult, _apply_icon_config_defaults, _collect_svg_files, _resolve_glyph_name, build_font_file, load_or_create_codepoint_map, process_svg_file, resolve_parallel_workers, sanitize_glyph_name, validate_icon_overrides
 
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
@@ -211,11 +209,7 @@ def build_snapshot(config: FontConfig, previous_cache: dict[str, CachedIconBuild
     if not icons:
         raise RuntimeError("No valid SVG icons were produced")
 
-    ufo_font = build_ufo(icons, resolved_config)
-    ttfont = compile_ttf(ufo_font)
-
-    ttf_path = resolved_config.output_dir / f"{resolved_config.family_name}.ttf"
-    save_ttf(ttfont, ttf_path)
+    font_path = build_font_file(icons, resolved_config)
 
     header_path = resolved_config.output_dir / f"{resolved_config.family_name.lower()}.h"
     cmake_path = resolved_config.output_dir / f"{resolved_config.family_name.lower()}.cmake"
@@ -226,22 +220,22 @@ def build_snapshot(config: FontConfig, previous_cache: dict[str, CachedIconBuild
         header_path.write_text(header, encoding="utf-8")
 
     if resolved_config.generate_qrc:
-        qrc = generate_qt_resource(resolved_config, ttf_path)
+        qrc = generate_qt_resource(resolved_config, font_path)
         qrc_path.write_text(qrc, encoding="utf-8")
 
     if resolved_config.generate_cmake:
-        cmake_fragment = generate_cmake_fragment(icons, resolved_config, ttf_path, header_path, mapping_path, qrc_path)
+        cmake_fragment = generate_cmake_fragment(icons, resolved_config, font_path, header_path, mapping_path, qrc_path)
         cmake_path.write_text(cmake_fragment, encoding="utf-8")
 
     if resolved_config.generate_preview:
-        html = generate_html_preview(icons, resolved_config, ttf_path)
+        html = generate_html_preview(icons, resolved_config, font_path)
         html_path = resolved_config.output_dir / "preview.html"
         html_path.write_text(html, encoding="utf-8")
 
     raw_mapping = json.loads(mapping_path.read_text(encoding="utf-8"))
     snapshot = BuildSnapshot(
         family_name=resolved_config.family_name,
-        font_path=ttf_path,
+        font_path=font_path,
         header_path=header_path,
         mapping={name: int(codepoint, 16) for name, codepoint in raw_mapping.items()},
         cache_hits=cache_hits,

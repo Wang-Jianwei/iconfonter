@@ -27,7 +27,11 @@ QLabel* makeIconLabel(const QString& family, Demo::Icons::Icon icon, const QStri
 int main(int argc, char* argv[]) {
     QApplication app(argc, argv);
 
-    const int fontId = QFontDatabase::addApplicationFont(":/iconfonter/DemoIcons/DemoIcons.ttf");
+    const QString fontResource = QStringLiteral(":/iconfonter/")
+        + QString::fromUtf8(Demo::Icons::FONT_FAMILY)
+        + QStringLiteral("/")
+        + QString::fromUtf8(Demo::Icons::FONT_FILE_NAME);
+    const int fontId = QFontDatabase::addApplicationFont(fontResource);
     const QStringList families = QFontDatabase::applicationFontFamilies(fontId);
     const QString family = families.isEmpty() ? QString::fromUtf8(Demo::Icons::FONT_FAMILY) : families.front();
 

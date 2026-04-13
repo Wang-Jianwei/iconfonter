@@ -3,6 +3,7 @@ from concurrent.futures import Future
 import json
 import shutil
 
+from fontTools.ttLib import TTCollection
 from fontTools.ttLib import TTFont
 import pytest
 
@@ -361,3 +362,22 @@ def test_pipeline_rejects_negative_parallel_workers(tmp_path: Path) -> None:
                 parallel_workers=-1,
             )
         )
+
+
+def test_pipeline_generates_ttc_with_regular_and_bold_faces(tmp_path: Path) -> None:
+    output_dir = tmp_path / "dist"
+    config = FontConfig(
+        svg_dir=FIXTURES,
+        output_dir=output_dir,
+        family_name="CollectedIcons",
+        font_container="ttc",
+    )
+
+    run(config)
+
+    collection_path = output_dir / "CollectedIcons.ttc"
+    assert collection_path.exists()
+
+    collection = TTCollection(str(collection_path))
+    assert len(collection.fonts) == 2
+    assert [font["name"].getDebugName(2) for font in collection.fonts] == ["Regular", "Bold"]

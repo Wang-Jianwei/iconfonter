@@ -10,7 +10,7 @@ from pathlib import Path
 
 from iconfonter.codegen import generate_cmake_fragment, generate_cpp_header, generate_html_preview, generate_qt_resource
 from iconfonter.config import FontConfig, IconData, IconOverride
-from iconfonter.font_compiler import compile_ttf, save_ttf
+from iconfonter.font_compiler import compile_ttc, compile_ttf, save_ttc, save_ttf
 from iconfonter.icon_config import load_icon_config, normalize_icon_key, parse_codepoint
 from iconfonter.svg_normalize import analyze_svg_features, extract_paths, normalize_svg, should_use_compat_backend
 from iconfonter.ufo_builder import build_ufo
@@ -59,11 +59,7 @@ def run(config: FontConfig) -> None:
     if not icons:
         raise RuntimeError("No valid SVG icons were produced")
 
-    ufo_font = build_ufo(icons, resolved_config)
-    ttfont = compile_ttf(ufo_font)
-
-    ttf_path = resolved_config.output_dir / f"{resolved_config.family_name}.ttf"
-    save_ttf(ttfont, ttf_path)
+    font_path = build_font_file(icons, resolved_config)
 
     header_path = resolved_config.output_dir / f"{resolved_config.family_name.lower()}.h"
     cmake_path = resolved_config.output_dir / f"{resolved_config.family_name.lower()}.cmake"
@@ -75,17 +71,32 @@ def run(config: FontConfig) -> None:
         header_path.write_text(header, encoding="utf-8")
 
     if resolved_config.generate_qrc:
-        qrc = generate_qt_resource(resolved_config, ttf_path)
+        qrc = generate_qt_resource(resolved_config, font_path)
         qrc_path.write_text(qrc, encoding="utf-8")
 
     if resolved_config.generate_cmake:
-        cmake_fragment = generate_cmake_fragment(icons, resolved_config, ttf_path, header_path, mapping_path, qrc_path)
+        cmake_fragment = generate_cmake_fragment(icons, resolved_config, font_path, header_path, mapping_path, qrc_path)
         cmake_path.write_text(cmake_fragment, encoding="utf-8")
 
     if resolved_config.generate_preview:
-        html = generate_html_preview(icons, resolved_config, ttf_path)
+        html = generate_html_preview(icons, resolved_config, font_path)
         html_path = resolved_config.output_dir / "preview.html"
         html_path.write_text(html, encoding="utf-8")
+
+
+def build_font_file(icons: list[IconData], config: FontConfig) -> Path:
+    font_path = config.output_dir / config.effective_font_file_name
+    container = config.font_container.lower()
+    if container == "ttf":
+        ttfont = compile_ttf(build_ufo(icons, config))
+        save_ttf(ttfont, font_path)
+        return font_path
+    if container == "ttc":
+        ttfonts = [compile_ttf(build_ufo(icons, face_config)) for face_config in _collection_face_configs(config)]
+        collection = compile_ttc(ttfonts)
+        save_ttc(collection, font_path)
+        return font_path
+    raise ValueError(f"Unsupported font container: {config.font_container}")
 
 
 def process_svg_icons(
@@ -140,6 +151,13 @@ def process_svg_icons(
         icons.append(result)
 
     return icons
+
+
+def _collection_face_configs(config: FontConfig) -> list[FontConfig]:
+    return [
+        replace(config, style_name="Regular", font_weight=400),
+        replace(config, style_name="Bold", font_weight=700),
+    ]
 
 
 def resolve_parallel_workers(configured_workers: int, pending_count: int) -> int:

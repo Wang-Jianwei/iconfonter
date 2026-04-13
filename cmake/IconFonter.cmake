@@ -4,7 +4,7 @@ get_filename_component(_ICONFONTER_MODULE_ROOT "${CMAKE_CURRENT_LIST_DIR}/.." AB
 
 function(iconfonter_generate_font)
     set(options)
-    set(oneValueArgs NAME SVG_DIR OUTPUT_DIR CONFIG_FILE NAMESPACE PYTHON_EXECUTABLE OUTPUT_PREFIX PARALLEL_WORKERS)
+    set(oneValueArgs NAME SVG_DIR OUTPUT_DIR CONFIG_FILE NAMESPACE PYTHON_EXECUTABLE OUTPUT_PREFIX PARALLEL_WORKERS FONT_CONTAINER)
     cmake_parse_arguments(ICONFONTER "${options}" "${oneValueArgs}" "" ${ARGN})
 
     if(NOT ICONFONTER_NAME)
@@ -53,6 +53,9 @@ function(iconfonter_generate_font)
     endif()
     if(ICONFONTER_NAMESPACE)
         list(APPEND _iconfonter_command --namespace "${ICONFONTER_NAMESPACE}")
+    endif()
+    if(ICONFONTER_FONT_CONTAINER)
+        list(APPEND _iconfonter_command --font-container "${ICONFONTER_FONT_CONTAINER}")
     endif()
     if(DEFINED ICONFONTER_PARALLEL_WORKERS)
         list(APPEND _iconfonter_command --parallel-workers "${ICONFONTER_PARALLEL_WORKERS}")

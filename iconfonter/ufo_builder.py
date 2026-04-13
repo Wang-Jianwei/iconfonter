@@ -11,6 +11,8 @@ def build_ufo(icons: list[IconData], config: FontConfig) -> ufoLib2.Font:
     font = ufoLib2.Font()
     font.info.familyName = config.family_name
     font.info.styleName = config.style_name
+    font.info.styleMapFamilyName = config.family_name
+    font.info.styleMapStyleName = _style_map_style_name(config.style_name, config.font_weight)
     font.info.unitsPerEm = config.upm
     font.info.ascender = config.ascender
     font.info.descender = config.descender
@@ -20,10 +22,12 @@ def build_ufo(icons: list[IconData], config: FontConfig) -> ufoLib2.Font:
     font.info.openTypeOS2TypoAscender = config.ascender
     font.info.openTypeOS2TypoDescender = config.descender
     font.info.openTypeOS2TypoLineGap = 0
+    font.info.openTypeOS2WeightClass = config.font_weight
     font.info.openTypeOS2WinAscent = config.ascender
     font.info.openTypeOS2WinDescent = abs(config.descender)
     font.info.openTypeNamePreferredFamilyName = config.family_name
     font.info.openTypeNamePreferredSubfamilyName = config.style_name
+    font.info.postscriptFontName = _postscript_font_name(config.family_name, config.style_name)
 
     glyph_order = [".notdef"]
 
@@ -69,3 +73,22 @@ def _compute_transform(
     offset_x = (upm - vb_w * scale) / 2 - vb_x * scale
     offset_y = ascender - (available_height - vb_h * scale) / 2 + vb_y * scale
     return (scale, 0.0, 0.0, -scale, offset_x, offset_y)
+
+
+def _style_map_style_name(style_name: str, font_weight: int) -> str:
+    style_lower = style_name.strip().lower()
+    is_bold = "bold" in style_lower or font_weight >= 700
+    is_italic = "italic" in style_lower
+    if is_bold and is_italic:
+        return "bold italic"
+    if is_bold:
+        return "bold"
+    if is_italic:
+        return "italic"
+    return "regular"
+
+
+def _postscript_font_name(family_name: str, style_name: str) -> str:
+    family = "".join(char for char in family_name if char.isalnum())
+    style = "".join(char for char in style_name if char.isalnum())
+    return f"{family}-{style or 'Regular'}"
