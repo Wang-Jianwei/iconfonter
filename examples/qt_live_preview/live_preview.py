@@ -41,7 +41,7 @@ from iconfonter.codegen import generate_cmake_fragment, generate_cpp_header, gen
 from iconfonter.config import FontConfig, IconData, IconOverride
 from iconfonter.font_compiler import compile_ttf, save_ttf
 from iconfonter.icon_config import load_icon_config
-from iconfonter.pipeline import _apply_icon_config_defaults, _collect_svg_files, _resolve_glyph_name, _svg_source_name, load_or_create_codepoint_map, sanitize_glyph_name, validate_icon_overrides
+from iconfonter.pipeline import _apply_icon_config_defaults, _collect_svg_files, _resolve_glyph_name, load_or_create_codepoint_map, sanitize_glyph_name, validate_icon_overrides
 from iconfonter.svg_normalize import analyze_svg_features, extract_paths, normalize_svg, should_use_compat_backend
 from iconfonter.ufo_builder import build_ufo
 
@@ -115,7 +115,7 @@ def build_snapshot(config: FontConfig, previous_cache: dict[str, CachedIconBuild
     resolved_config.output_dir.mkdir(parents=True, exist_ok=True)
 
     validate_icon_overrides(source_names.values(), icon_config.icons)
-    assignments = load_or_create_codepoint_map(source_names.values(), resolved_config, icon_config.icons)
+    assignments = load_or_create_codepoint_map(list(source_names.values()), resolved_config, icon_config.icons)
 
     compat_signature = _compat_signature(resolved_config)
     cache_hits = 0
@@ -126,26 +126,31 @@ def build_snapshot(config: FontConfig, previous_cache: dict[str, CachedIconBuild
     for svg_file in svg_files:
         source_name = source_names[svg_file]
         override = icon_config.icons.get(source_name, IconOverride())
-        glyph_name = sanitize_glyph_name(_resolve_glyph_name(source_name, override, icon_config))
-        if glyph_name in used_glyph_names:
-            raise ValueError(f"Duplicate glyph name after sanitization: {glyph_name}")
-        used_glyph_names.add(glyph_name)
+        try:
+            glyph_name = sanitize_glyph_name(_resolve_glyph_name(source_name, override, icon_config))
+            if glyph_name in used_glyph_names:
+                raise ValueError(f"Duplicate glyph name after sanitization: {glyph_name}")
 
-        stat = svg_file.stat()
-        cached = previous_cache.get(source_name)
-        if cached is not None and cached.mtime_ns == stat.st_mtime_ns and cached.size == stat.st_size and cached.compat_signature == compat_signature:
-            paths = list(cached.paths)
-            viewbox = cached.viewbox
-            cache_hits += 1
-        else:
-            features = analyze_svg_features(svg_file)
-            normalized = normalize_svg(svg_file, resolved_config, features=features)
-            paths, viewbox = extract_paths(normalized)
-            logger.info(
-                "Use %s path for %s",
-                "compat" if should_use_compat_backend(features, resolved_config) else "pure",
-                source_name,
-            )
+            stat = svg_file.stat()
+            cached = previous_cache.get(source_name)
+            if cached is not None and cached.mtime_ns == stat.st_mtime_ns and cached.size == stat.st_size and cached.compat_signature == compat_signature:
+                paths = list(cached.paths)
+                viewbox = cached.viewbox
+                cache_hits += 1
+            else:
+                features = analyze_svg_features(svg_file)
+                normalized = normalize_svg(svg_file, resolved_config, features=features)
+                paths, viewbox = extract_paths(normalized)
+                logger.info(
+                    "Use %s path for %s",
+                    "compat" if should_use_compat_backend(features, resolved_config) else "pure",
+                    source_name,
+                )
+        except Exception as exc:
+            logger.warning("Skip %s: %s", source_name, exc)
+            continue
+
+        used_glyph_names.add(glyph_name)
 
         next_cache[source_name] = CachedIconBuild(
             source_name=source_name,
