@@ -42,8 +42,7 @@ from iconfonter.codegen import generate_cmake_fragment, generate_cpp_header, gen
 from iconfonter.config import FontConfig, IconData, IconOverride
 from iconfonter.font_compiler import compile_ttf, save_ttf
 from iconfonter.icon_config import load_icon_config
-from iconfonter.pipeline import _apply_icon_config_defaults, _collect_svg_files, _resolve_glyph_name, load_or_create_codepoint_map, sanitize_glyph_name, validate_icon_overrides
-from iconfonter.svg_normalize import analyze_svg_features, extract_paths, normalize_svg, should_use_compat_backend
+from iconfonter.pipeline import ProcessedIconResult, _apply_icon_config_defaults, _collect_svg_files, _resolve_glyph_name, load_or_create_codepoint_map, process_svg_file, resolve_parallel_workers, sanitize_glyph_name, validate_icon_overrides
 from iconfonter.ufo_builder import build_ufo
 
 
@@ -87,13 +86,6 @@ class PendingIconBuild:
     codepoint: int
     mtime_ns: int
     size: int
-
-
-@dataclass(frozen=True, slots=True)
-class ProcessedIconBuild:
-    paths: tuple[str, ...]
-    viewbox: tuple[float, float, float, float]
-    used_compat: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -180,8 +172,8 @@ def build_snapshot(config: FontConfig, previous_cache: dict[str, CachedIconBuild
             logger.warning("Skip %s: %s", source_name, exc)
             continue
 
-    parallel_workers = _preview_parallel_workers(len(pending_builds))
-    processed = _process_pending_builds(pending_builds, resolved_config, parallel_workers)
+    parallel_workers = resolve_parallel_workers(resolved_config.parallel_workers, len(pending_builds))
+    processed = _process_pending_builds(pending_builds, resolved_config, icon_config.icons, assignments, icon_config, parallel_workers)
     for pending in pending_builds:
         if pending.glyph_name in used_glyph_names:
             logger.warning("Skip %s: Duplicate glyph name after sanitization: %s", pending.source_name, pending.glyph_name)
@@ -203,14 +195,14 @@ def build_snapshot(config: FontConfig, previous_cache: dict[str, CachedIconBuild
             mtime_ns=pending.mtime_ns,
             size=pending.size,
             compat_signature=compat_signature,
-            paths=result.paths,
+            paths=tuple(result.paths),
             viewbox=result.viewbox,
         )
         icons.append(
             IconData(
-                source_name=pending.source_name,
-                glyph_name=pending.glyph_name,
-                codepoint=pending.codepoint,
+                source_name=result.source_name,
+                glyph_name=result.glyph_name,
+                codepoint=result.codepoint,
                 paths=list(result.paths),
                 viewbox=result.viewbox,
             )
@@ -268,32 +260,46 @@ def _compat_signature(config: FontConfig) -> tuple[str, str, int]:
     )
 
 
-def _preview_parallel_workers(pending_count: int) -> int:
-    if pending_count <= 1:
-        return pending_count
-    cpu_count = os.cpu_count() or 1
-    return max(1, min(4, cpu_count, pending_count))
-
-
 def _process_pending_builds(
     pending_builds: list[PendingIconBuild],
     config: FontConfig,
+    overrides: dict[str, IconOverride],
+    assignments: dict[str, int],
+    icon_config,
     parallel_workers: int,
-) -> dict[str, ProcessedIconBuild | Exception]:
+) -> dict[str, ProcessedIconResult | Exception]:
     if not pending_builds:
         return {}
 
-    results: dict[str, ProcessedIconBuild | Exception] = {}
+    results: dict[str, ProcessedIconResult | Exception] = {}
     if parallel_workers <= 1:
         for pending in pending_builds:
             try:
-                results[pending.source_name] = _process_svg_for_preview(pending.svg_file, config)
+                results[pending.source_name] = process_svg_file(
+                    pending.svg_file,
+                    pending.source_name,
+                    config,
+                    overrides,
+                    assignments,
+                    icon_config,
+                )
             except Exception as exc:
                 results[pending.source_name] = exc
         return results
 
     with ThreadPoolExecutor(max_workers=parallel_workers, thread_name_prefix="iconfonter-preview") as executor:
-        futures = {executor.submit(_process_svg_for_preview, pending.svg_file, config): pending.source_name for pending in pending_builds}
+        futures = {
+            executor.submit(
+                process_svg_file,
+                pending.svg_file,
+                pending.source_name,
+                config,
+                overrides,
+                assignments,
+                icon_config,
+            ): pending.source_name
+            for pending in pending_builds
+        }
         for future in as_completed(futures):
             source_name = futures[future]
             try:
@@ -301,17 +307,6 @@ def _process_pending_builds(
             except Exception as exc:
                 results[source_name] = exc
     return results
-
-
-def _process_svg_for_preview(svg_file: Path, config: FontConfig) -> ProcessedIconBuild:
-    features = analyze_svg_features(svg_file)
-    normalized = normalize_svg(svg_file, config, features=features)
-    paths, viewbox = extract_paths(normalized)
-    return ProcessedIconBuild(
-        paths=tuple(paths),
-        viewbox=viewbox,
-        used_compat=should_use_compat_backend(features, config),
-    )
 
 
 class FlowLayout(QLayout):

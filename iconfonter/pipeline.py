@@ -103,13 +103,13 @@ def process_svg_icons(
         for svg_file in svg_files:
             source_name = source_names[svg_file]
             try:
-                results[source_name] = _process_svg_file(svg_file, source_name, config, overrides, assignments, icon_config)
+                results[source_name] = process_svg_file(svg_file, source_name, config, overrides, assignments, icon_config)
             except Exception as exc:
                 results[source_name] = exc
     else:
         with ThreadPoolExecutor(max_workers=worker_count, thread_name_prefix="iconfonter-pipeline") as executor:
             futures = {
-                executor.submit(_process_svg_file, svg_file, source_names[svg_file], config, overrides, assignments, icon_config): source_names[svg_file]
+                executor.submit(process_svg_file, svg_file, source_names[svg_file], config, overrides, assignments, icon_config): source_names[svg_file]
                 for svg_file in svg_files
             }
             for future in as_completed(futures):
@@ -152,7 +152,7 @@ def resolve_parallel_workers(configured_workers: int, pending_count: int) -> int
     return min(configured_workers, pending_count)
 
 
-def _process_svg_file(
+def process_svg_file(
     svg_file: Path,
     source_name: str,
     config: FontConfig,
