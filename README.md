@@ -46,7 +46,7 @@ icons:
 python -m iconfonter ./icons -o ./dist -n MyIcons --config ./icons.yaml
 ```
 
-`defaults.glyph_name_prefix` is applied to all generated glyph names, and `defaults.header_namespace` overrides the generated C++ namespace for that config.
+`defaults.glyph_name_prefix` is applied to all final glyph names. For example, `app-` turns `home` into `app_home`, and a configured `glyph_name: loupe` into `app_loupe` after sanitization. `defaults.header_namespace` overrides the generated C++ namespace for that config.
 
 Configured codepoints are reserved first. Remaining icons reuse stable values from `icon-codepoints.json`, and new icons receive the next free BMP PUA codepoint.
 
