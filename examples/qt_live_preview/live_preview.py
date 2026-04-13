@@ -25,9 +25,11 @@ from PySide6.QtWidgets import (
     QLayoutItem,
     QMainWindow,
     QMessageBox,
+    QProgressBar,
     QPushButton,
     QScrollArea,
     QSizePolicy,
+    QSlider,
     QStatusBar,
     QTextEdit,
     QVBoxLayout,
@@ -166,6 +168,9 @@ class IconCard(QFrame):
         self._font_preview = QLabel("--")
         self._name_label = QLabel(display_name)
         self._meta_label = QLabel("Waiting for first build")
+        self._font_point_size = 28
+        self._current_family_name: str | None = None
+        self._current_codepoint: int | None = None
         self._setup_ui()
 
     def _setup_ui(self) -> None:
@@ -230,13 +235,24 @@ class IconCard(QFrame):
         self._svg_preview.setPixmap(pixmap)
 
     def update_font_preview(self, family_name: str | None, codepoint: int | None) -> None:
+        self._current_family_name = family_name
+        self._current_codepoint = codepoint
+        self._apply_font_preview()
+
+    def set_font_point_size(self, point_size: int) -> None:
+        self._font_point_size = point_size
+        self._apply_font_preview()
+
+    def _apply_font_preview(self) -> None:
+        family_name = self._current_family_name
+        codepoint = self._current_codepoint
         if family_name is None or codepoint is None:
             self._font_preview.setText("--")
             self._font_preview.setFont(QFont())
             self._meta_label.setText("Skipped or not mapped")
             return
 
-        font = QFont(family_name, 28)
+        font = QFont(family_name, self._font_point_size)
         self._font_preview.setFont(font)
         self._font_preview.setText(chr(codepoint))
         self._meta_label.setText(f"U+{codepoint:04X}")
@@ -269,12 +285,18 @@ class LivePreviewWindow(QMainWindow):
         self._successful_builds = 0
         self._cards: dict[str, IconCard] = {}
         self._source_state: tuple[tuple[str, int, int], ...] = ()
+        self._font_preview_size = 28
+        self._exit_after_build = False
 
         self._cards_layout = FlowLayout(h_spacing=14, v_spacing=14)
         self._log = QTextEdit()
         self._status = QStatusBar()
         self._font_path_label = QLabel()
         self._header_path_label = QLabel()
+        self._build_progress_label = QLabel()
+        self._build_progress = QProgressBar()
+        self._font_size_value_label = QLabel()
+        self._font_size_slider = QSlider(Qt.Orientation.Horizontal)
 
         self._setup_window()
         self._setup_watchers()
@@ -315,6 +337,21 @@ class LivePreviewWindow(QMainWindow):
         rebuild_action = QPushButton("Rebuild Now")
         rebuild_action.clicked.connect(lambda: self._schedule_rebuild("Manual rebuild"))
 
+        progress_title = QLabel("Build Progress")
+        progress_title.setStyleSheet("font-size: 16px; font-weight: 700; color: #102530;")
+        self._build_progress_label.setStyleSheet("color: #475B66;")
+        self._build_progress.setTextVisible(False)
+        self._build_progress.setFixedHeight(10)
+
+        zoom_title = QLabel("Font Size")
+        zoom_title.setStyleSheet("font-size: 16px; font-weight: 700; color: #102530;")
+        self._font_size_slider.setRange(16, 72)
+        self._font_size_slider.setSingleStep(2)
+        self._font_size_slider.setPageStep(4)
+        self._font_size_slider.setValue(self._font_preview_size)
+        self._font_size_slider.valueChanged.connect(self._set_font_preview_size)
+        self._font_size_value_label.setStyleSheet("color: #475B66;")
+
         info_title = QLabel("Current Output")
         info_title.setStyleSheet("font-size: 16px; font-weight: 700; color: #102530;")
         self._font_path_label.setWordWrap(True)
@@ -331,6 +368,14 @@ class LivePreviewWindow(QMainWindow):
         sidebar_layout.addWidget(open_icons)
         sidebar_layout.addWidget(open_output)
         sidebar_layout.addWidget(rebuild_action)
+        sidebar_layout.addSpacing(8)
+        sidebar_layout.addWidget(progress_title)
+        sidebar_layout.addWidget(self._build_progress_label)
+        sidebar_layout.addWidget(self._build_progress)
+        sidebar_layout.addSpacing(8)
+        sidebar_layout.addWidget(zoom_title)
+        sidebar_layout.addWidget(self._font_size_value_label)
+        sidebar_layout.addWidget(self._font_size_slider)
         sidebar_layout.addSpacing(8)
         sidebar_layout.addWidget(info_title)
         sidebar_layout.addWidget(self._font_path_label)
@@ -394,8 +439,19 @@ class LivePreviewWindow(QMainWindow):
                 border: none;
                 padding: 10px;
             }
+            QProgressBar {
+                background: #DCE5EA;
+                border: none;
+                border-radius: 5px;
+            }
+            QProgressBar::chunk {
+                background: #17384C;
+                border-radius: 5px;
+            }
             """
         )
+        self._set_font_preview_size(self._font_preview_size)
+        self._set_build_progress_idle()
 
     def _setup_watchers(self) -> None:
         self._watcher.directoryChanged.connect(lambda _path: self._on_directory_changed())
@@ -429,6 +485,7 @@ class LivePreviewWindow(QMainWindow):
         for svg_path in _iter_svg_files(self._svg_dir):
             source_name = _svg_source_name(self._svg_dir, svg_path)
             card = IconCard(svg_path, source_name)
+            card.set_font_point_size(self._font_preview_size)
             self._cards_layout.addWidget(card)
             self._cards[source_name] = card
 
@@ -462,11 +519,13 @@ class LivePreviewWindow(QMainWindow):
     def _trigger_rebuild(self) -> None:
         if self._build_in_flight:
             self._pending_rebuild = True
+            self._set_build_progress_busy("Build already running, queued next pass")
             return
 
         self._build_in_flight = True
         self._pending_rebuild = False
         self._append_log("Building icon font in background...")
+        self._set_build_progress_busy("Building icon font...")
         self._start_background_build()
 
     def _start_background_build(self) -> None:
@@ -492,6 +551,7 @@ class LivePreviewWindow(QMainWindow):
         if error_text is not None:
             self._append_log("Build failed")
             self._log.append(error_text)
+            self._set_build_progress_failed("Build failed")
             if os.environ.get("QT_QPA_PLATFORM") != "offscreen":
                 QMessageBox.warning(self, "Build Failed", error_text)
         else:
@@ -500,10 +560,9 @@ class LivePreviewWindow(QMainWindow):
             self._apply_snapshot(snapshot)
             self._successful_builds += 1
             self._append_log(f"Build complete: {snapshot.font_path.name}")
+            self._set_build_progress_complete(f"Build complete: {snapshot.font_path.name}")
             if os.environ.get("ICONFONTER_DEMO_EXIT_ON_FIRST_BUILD") == "1" and self._successful_builds >= 1:
-                app = QApplication.instance()
-                if app is not None:
-                    QTimer.singleShot(0, app.quit)
+                self._exit_after_build = True
 
         if self._pending_rebuild:
             self._pending_rebuild = False
@@ -513,6 +572,11 @@ class LivePreviewWindow(QMainWindow):
     def _cleanup_build_thread(self) -> None:
         self._build_worker = None
         self._build_thread = None
+        if self._exit_after_build:
+            self._exit_after_build = False
+            app = QApplication.instance()
+            if app is not None:
+                QTimer.singleShot(0, app.quit)
 
     def _reload_font(self, snapshot: BuildSnapshot) -> None:
         if self._font_id != -1:
@@ -531,6 +595,31 @@ class LivePreviewWindow(QMainWindow):
         self._header_path_label.setText(f"Header: {snapshot.header_path}")
         for source_name, card in self._cards.items():
             card.update_font_preview(family_name, snapshot.mapping.get(source_name))
+
+    def _set_font_preview_size(self, point_size: int) -> None:
+        self._font_preview_size = point_size
+        self._font_size_value_label.setText(f"Preview font size: {point_size} pt")
+        for card in self._cards.values():
+            card.set_font_point_size(point_size)
+
+    def _set_build_progress_idle(self) -> None:
+        self._build_progress.setRange(0, 100)
+        self._build_progress.setValue(0)
+        self._build_progress_label.setText("Idle")
+
+    def _set_build_progress_busy(self, text: str) -> None:
+        self._build_progress.setRange(0, 0)
+        self._build_progress_label.setText(text)
+
+    def _set_build_progress_complete(self, text: str) -> None:
+        self._build_progress.setRange(0, 100)
+        self._build_progress.setValue(100)
+        self._build_progress_label.setText(text)
+
+    def _set_build_progress_failed(self, text: str) -> None:
+        self._build_progress.setRange(0, 100)
+        self._build_progress.setValue(0)
+        self._build_progress_label.setText(text)
 
 
 def _derive_preview_palette(svg_pixmap: QPixmap) -> PreviewPalette:
