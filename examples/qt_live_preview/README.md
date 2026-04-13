@@ -52,5 +52,6 @@ Each card shows:
 ## Notes
 
 - The watcher monitors both the SVG folder and the example config file.
+- Font builds run in a background Qt worker thread, so the window stays responsive while the TTF is rebuilt.
 - The app uses the same `iconfonter.pipeline.run()` code path as the main tool.
 - Output files are written to `examples/qt_live_preview/generated/`.

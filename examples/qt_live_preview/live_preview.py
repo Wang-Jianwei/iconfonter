@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import sys
+import traceback
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -11,7 +12,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from PySide6.QtCore import QFileSystemWatcher, QTimer, Qt, QUrl
+from PySide6.QtCore import QFileSystemWatcher, QObject, QThread, QTimer, Qt, QUrl, Signal, Slot
 from PySide6.QtGui import QColor, QDesktopServices, QFont, QFontDatabase, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
@@ -44,6 +45,36 @@ class BuildSnapshot:
     font_path: Path
     header_path: Path
     mapping: dict[str, int]
+
+
+class BuildWorker(QObject):
+    finished = Signal(object, object)
+
+    def __init__(self, config: FontConfig) -> None:
+        super().__init__()
+        self._config = config
+
+    @Slot()
+    def build(self) -> None:
+        try:
+            snapshot = build_snapshot(self._config)
+        except Exception:
+            self.finished.emit(None, traceback.format_exc())
+            return
+
+        self.finished.emit(snapshot, None)
+
+
+def build_snapshot(config: FontConfig) -> BuildSnapshot:
+    run(config)
+    mapping_path = config.effective_mapping_file
+    raw_mapping = json.loads(mapping_path.read_text(encoding="utf-8"))
+    return BuildSnapshot(
+        family_name=config.family_name,
+        font_path=config.output_dir / f"{config.family_name}.ttf",
+        header_path=config.output_dir / f"{config.family_name.lower()}.h",
+        mapping={name: int(codepoint, 16) for name, codepoint in raw_mapping.items()},
+    )
 
 
 class IconCard(QFrame):
@@ -137,6 +168,8 @@ class LivePreviewWindow(QMainWindow):
         self._debounce.timeout.connect(self._trigger_rebuild)
         self._build_in_flight = False
         self._pending_rebuild = False
+        self._build_thread: QThread | None = None
+        self._build_worker: BuildWorker | None = None
         self._font_id = -1
         self._successful_builds = 0
         self._cards: dict[str, IconCard] = {}
@@ -331,18 +364,36 @@ class LivePreviewWindow(QMainWindow):
 
         self._build_in_flight = True
         self._pending_rebuild = False
-        self._append_log("Building icon font...")
+        self._append_log("Building icon font in background...")
+        self._start_background_build()
 
-        try:
-            snapshot = self._run_build()
-        except Exception as exc:
-            self._build_in_flight = False
+    def _start_background_build(self) -> None:
+        thread = QThread(self)
+        worker = BuildWorker(self._config)
+        worker.moveToThread(thread)
+
+        self._build_thread = thread
+        self._build_worker = worker
+
+        thread.started.connect(worker.build)
+        worker.finished.connect(self._handle_build_result)
+        worker.finished.connect(thread.quit)
+        worker.finished.connect(worker.deleteLater)
+        thread.finished.connect(self._cleanup_build_thread)
+        thread.finished.connect(thread.deleteLater)
+        thread.start()
+
+    @Slot(object, object)
+    def _handle_build_result(self, snapshot: BuildSnapshot | None, error_text: str | None) -> None:
+        self._build_in_flight = False
+
+        if error_text is not None:
             self._append_log("Build failed")
-            self._log.append(str(exc))
+            self._log.append(error_text)
             if os.environ.get("QT_QPA_PLATFORM") != "offscreen":
-                QMessageBox.warning(self, "Build Failed", str(exc))
+                QMessageBox.warning(self, "Build Failed", error_text)
         else:
-            self._build_in_flight = False
+            assert snapshot is not None
             self._reload_font(snapshot)
             self._apply_snapshot(snapshot)
             self._successful_builds += 1
@@ -356,16 +407,10 @@ class LivePreviewWindow(QMainWindow):
             self._pending_rebuild = False
             self._schedule_rebuild("Pending rebuild")
 
-    def _run_build(self) -> BuildSnapshot:
-        run(self._config)
-        mapping_path = self._config.effective_mapping_file
-        raw_mapping = json.loads(mapping_path.read_text(encoding="utf-8"))
-        return BuildSnapshot(
-            family_name=self._config.family_name,
-            font_path=self._config.output_dir / f"{self._config.family_name}.ttf",
-            header_path=self._config.output_dir / f"{self._config.family_name.lower()}.h",
-            mapping={name: int(codepoint, 16) for name, codepoint in raw_mapping.items()},
-        )
+    @Slot()
+    def _cleanup_build_thread(self) -> None:
+        self._build_worker = None
+        self._build_thread = None
 
     def _reload_font(self, snapshot: BuildSnapshot) -> None:
         if self._font_id != -1:
