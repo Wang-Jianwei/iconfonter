@@ -1,0 +1,400 @@
+from __future__ import annotations
+
+import json
+import logging
+import os
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from PySide6.QtCore import QFileSystemWatcher, QTimer, Qt, QUrl
+from PySide6.QtGui import QColor, QDesktopServices, QFont, QFontDatabase, QPainter, QPixmap
+from PySide6.QtSvg import QSvgRenderer
+from PySide6.QtWidgets import (
+    QApplication,
+    QFrame,
+    QGridLayout,
+    QHBoxLayout,
+    QLabel,
+    QMainWindow,
+    QMessageBox,
+    QPushButton,
+    QScrollArea,
+    QSizePolicy,
+    QStatusBar,
+    QTextEdit,
+    QVBoxLayout,
+    QWidget,
+)
+
+from iconfonter.config import FontConfig
+from iconfonter.pipeline import run
+
+
+logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+
+
+@dataclass(frozen=True, slots=True)
+class BuildSnapshot:
+    family_name: str
+    font_path: Path
+    header_path: Path
+    mapping: dict[str, int]
+
+
+class IconCard(QFrame):
+    def __init__(self, svg_path: Path, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._svg_path = svg_path
+        self._svg_preview = QLabel()
+        self._font_preview = QLabel("--")
+        self._name_label = QLabel(svg_path.stem)
+        self._meta_label = QLabel("Waiting for first build")
+        self._setup_ui()
+
+    def _setup_ui(self) -> None:
+        self.setObjectName("iconCard")
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+
+        svg_caption = QLabel("SVG")
+        font_caption = QLabel("Font")
+        svg_caption.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        font_caption.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+        self._svg_preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._svg_preview.setFixedSize(96, 96)
+        self._font_preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._font_preview.setFixedSize(96, 96)
+
+        previews = QGridLayout()
+        previews.setHorizontalSpacing(18)
+        previews.setVerticalSpacing(8)
+        previews.addWidget(svg_caption, 0, 0)
+        previews.addWidget(font_caption, 0, 1)
+        previews.addWidget(self._svg_preview, 1, 0)
+        previews.addWidget(self._font_preview, 1, 1)
+
+        self._name_label.setStyleSheet("font-size: 16px; font-weight: 700; color: #132838;")
+        self._meta_label.setStyleSheet("color: #55656f;")
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(18, 18, 18, 18)
+        layout.setSpacing(10)
+        layout.addWidget(self._name_label)
+        layout.addLayout(previews)
+        layout.addWidget(self._meta_label)
+
+        self._render_svg_preview()
+
+    def _render_svg_preview(self) -> None:
+        renderer = QSvgRenderer(str(self._svg_path))
+        pixmap = QPixmap(96, 96)
+        pixmap.fill(Qt.GlobalColor.transparent)
+
+        painter = QPainter(pixmap)
+        painter.fillRect(pixmap.rect(), QColor("#F4F1E8"))
+        renderer.render(painter)
+        painter.end()
+
+        self._svg_preview.setPixmap(pixmap)
+
+    def update_font_preview(self, family_name: str | None, codepoint: int | None) -> None:
+        if family_name is None or codepoint is None:
+            self._font_preview.setText("--")
+            self._font_preview.setFont(QFont())
+            self._meta_label.setText("Skipped or not mapped")
+            return
+
+        font = QFont(family_name, 28)
+        self._font_preview.setFont(font)
+        self._font_preview.setText(chr(codepoint))
+        self._meta_label.setText(f"U+{codepoint:04X}")
+
+
+class LivePreviewWindow(QMainWindow):
+    def __init__(self) -> None:
+        super().__init__()
+        self._example_root = Path(__file__).resolve().parent
+        self._svg_dir = self._example_root / "watched_icons"
+        self._output_dir = self._example_root / "generated"
+        self._config_file = self._example_root / "icons.yaml"
+        self._config = FontConfig(
+            svg_dir=self._svg_dir,
+            output_dir=self._output_dir,
+            family_name="DemoIcons",
+            config_file=self._config_file,
+            generate_preview=False,
+        )
+        self._watcher = QFileSystemWatcher(self)
+        self._debounce = QTimer(self)
+        self._debounce.setInterval(250)
+        self._debounce.setSingleShot(True)
+        self._debounce.timeout.connect(self._trigger_rebuild)
+        self._build_in_flight = False
+        self._pending_rebuild = False
+        self._font_id = -1
+        self._successful_builds = 0
+        self._cards: dict[str, IconCard] = {}
+
+        self._grid = QGridLayout()
+        self._log = QTextEdit()
+        self._status = QStatusBar()
+        self._font_path_label = QLabel()
+        self._header_path_label = QLabel()
+
+        self._setup_window()
+        self._setup_watchers()
+        self._reload_cards()
+        self._schedule_rebuild("Initial build")
+
+    def _setup_window(self) -> None:
+        self.setWindowTitle("IconFonter Qt Live Preview")
+        self.resize(1280, 860)
+        self.setStatusBar(self._status)
+
+        root = QWidget()
+        self.setCentralWidget(root)
+
+        main_layout = QHBoxLayout(root)
+        main_layout.setContentsMargins(18, 18, 18, 18)
+        main_layout.setSpacing(18)
+
+        sidebar = QFrame()
+        sidebar.setObjectName("sidebar")
+        sidebar_layout = QVBoxLayout(sidebar)
+        sidebar_layout.setContentsMargins(18, 18, 18, 18)
+        sidebar_layout.setSpacing(12)
+
+        title = QLabel("Live SVG -> Font Preview")
+        title.setStyleSheet("font-size: 24px; font-weight: 800; color: #102530;")
+        subtitle = QLabel(
+            "Watch a folder of SVGs, rebuild the icon font automatically, and compare the source artwork with the generated font glyph."
+        )
+        subtitle.setWordWrap(True)
+        subtitle.setStyleSheet("color: #475B66;")
+
+        open_icons = QPushButton("Open Watched Folder")
+        open_icons.clicked.connect(lambda: self._open_path(self._svg_dir))
+        open_output = QPushButton("Open Generated Output")
+        open_output.clicked.connect(lambda: self._open_path(self._output_dir))
+        rebuild_action = QPushButton("Rebuild Now")
+        rebuild_action.clicked.connect(lambda: self._schedule_rebuild("Manual rebuild"))
+
+        info_title = QLabel("Current Output")
+        info_title.setStyleSheet("font-size: 16px; font-weight: 700; color: #102530;")
+        self._font_path_label.setWordWrap(True)
+        self._header_path_label.setWordWrap(True)
+        self._font_path_label.setText(f"Font: {self._output_dir / 'DemoIcons.ttf'}")
+        self._header_path_label.setText(f"Header: {self._output_dir / 'demoicons.h'}")
+
+        self._log.setReadOnly(True)
+        self._log.setPlaceholderText("Build log will appear here")
+        self._log.setMinimumHeight(220)
+
+        sidebar_layout.addWidget(title)
+        sidebar_layout.addWidget(subtitle)
+        sidebar_layout.addWidget(open_icons)
+        sidebar_layout.addWidget(open_output)
+        sidebar_layout.addWidget(rebuild_action)
+        sidebar_layout.addSpacing(8)
+        sidebar_layout.addWidget(info_title)
+        sidebar_layout.addWidget(self._font_path_label)
+        sidebar_layout.addWidget(self._header_path_label)
+        sidebar_layout.addSpacing(8)
+        sidebar_layout.addWidget(QLabel("Build Log"))
+        sidebar_layout.addWidget(self._log, stretch=1)
+
+        content = QFrame()
+        content_layout = QVBoxLayout(content)
+        content_layout.setContentsMargins(0, 0, 0, 0)
+        content_layout.setSpacing(12)
+
+        content_title = QLabel("Source SVG vs Generated Font Icon")
+        content_title.setStyleSheet("font-size: 18px; font-weight: 700; color: #102530;")
+
+        grid_host = QWidget()
+        grid_host.setLayout(self._grid)
+        self._grid.setContentsMargins(0, 0, 0, 0)
+        self._grid.setHorizontalSpacing(14)
+        self._grid.setVerticalSpacing(14)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(grid_host)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+
+        content_layout.addWidget(content_title)
+        content_layout.addWidget(scroll, stretch=1)
+
+        main_layout.addWidget(sidebar, stretch=0)
+        main_layout.addWidget(content, stretch=1)
+
+        self.setStyleSheet(
+            """
+            QMainWindow {
+                background: #E8EEF0;
+            }
+            #sidebar {
+                background: #FCFBF7;
+                border-radius: 24px;
+            }
+            #iconCard {
+                background: #FCFBF7;
+                border-radius: 20px;
+                border: 1px solid #D8E0E5;
+            }
+            QPushButton {
+                background: #17384C;
+                color: white;
+                border: none;
+                border-radius: 12px;
+                padding: 10px 14px;
+                font-weight: 600;
+            }
+            QPushButton:hover {
+                background: #1C465E;
+            }
+            QTextEdit {
+                background: #102530;
+                color: #D9E4EA;
+                border-radius: 14px;
+                border: none;
+                padding: 10px;
+            }
+            """
+        )
+
+    def _setup_watchers(self) -> None:
+        self._watcher.directoryChanged.connect(lambda _path: self._on_directory_changed())
+        self._watcher.fileChanged.connect(lambda _path: self._on_file_changed())
+        self._refresh_watched_paths()
+
+    def _refresh_watched_paths(self) -> None:
+        existing = set(self._watcher.files()) | set(self._watcher.directories())
+        desired_files = {str(path) for path in sorted(self._svg_dir.glob("*.svg"))}
+        if self._config_file.exists():
+            desired_files.add(str(self._config_file))
+        desired_dirs = {str(self._svg_dir), str(self._example_root)}
+
+        for path in sorted(existing - desired_files - desired_dirs):
+            self._watcher.removePath(path)
+        for path in sorted(desired_files | desired_dirs):
+            if path not in existing:
+                self._watcher.addPath(path)
+
+    def _reload_cards(self) -> None:
+        while self._grid.count():
+            item = self._grid.takeAt(0)
+            if item is None:
+                continue
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
+
+        self._cards.clear()
+        for index, svg_path in enumerate(sorted(self._svg_dir.glob("*.svg"))):
+            card = IconCard(svg_path)
+            row = index // 3
+            column = index % 3
+            self._grid.addWidget(card, row, column)
+            self._cards[svg_path.stem] = card
+
+    def _open_path(self, path: Path) -> None:
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+
+    def _append_log(self, message: str) -> None:
+        self._log.append(message)
+        self._status.showMessage(message, 4000)
+
+    def _on_directory_changed(self) -> None:
+        self._refresh_watched_paths()
+        self._reload_cards()
+        self._schedule_rebuild("Directory changed")
+
+    def _on_file_changed(self) -> None:
+        self._refresh_watched_paths()
+        self._schedule_rebuild("Source file changed")
+
+    def _schedule_rebuild(self, reason: str) -> None:
+        self._append_log(f"Queued rebuild: {reason}")
+        self._debounce.start()
+
+    def _trigger_rebuild(self) -> None:
+        if self._build_in_flight:
+            self._pending_rebuild = True
+            return
+
+        self._build_in_flight = True
+        self._pending_rebuild = False
+        self._append_log("Building icon font...")
+
+        try:
+            snapshot = self._run_build()
+        except Exception as exc:
+            self._build_in_flight = False
+            self._append_log("Build failed")
+            self._log.append(str(exc))
+            if os.environ.get("QT_QPA_PLATFORM") != "offscreen":
+                QMessageBox.warning(self, "Build Failed", str(exc))
+        else:
+            self._build_in_flight = False
+            self._reload_font(snapshot)
+            self._apply_snapshot(snapshot)
+            self._successful_builds += 1
+            self._append_log(f"Build complete: {snapshot.font_path.name}")
+            if os.environ.get("ICONFONTER_DEMO_EXIT_ON_FIRST_BUILD") == "1" and self._successful_builds >= 1:
+                app = QApplication.instance()
+                if app is not None:
+                    QTimer.singleShot(0, app.quit)
+
+        if self._pending_rebuild:
+            self._pending_rebuild = False
+            self._schedule_rebuild("Pending rebuild")
+
+    def _run_build(self) -> BuildSnapshot:
+        run(self._config)
+        mapping_path = self._config.effective_mapping_file
+        raw_mapping = json.loads(mapping_path.read_text(encoding="utf-8"))
+        return BuildSnapshot(
+            family_name=self._config.family_name,
+            font_path=self._config.output_dir / f"{self._config.family_name}.ttf",
+            header_path=self._config.output_dir / f"{self._config.family_name.lower()}.h",
+            mapping={name: int(codepoint, 16) for name, codepoint in raw_mapping.items()},
+        )
+
+    def _reload_font(self, snapshot: BuildSnapshot) -> None:
+        if self._font_id != -1:
+            QFontDatabase.removeApplicationFont(self._font_id)
+            self._font_id = -1
+
+        self._font_id = QFontDatabase.addApplicationFont(str(snapshot.font_path))
+        if self._font_id == -1:
+            raise RuntimeError(f"Failed to load generated font: {snapshot.font_path}")
+
+    def _apply_snapshot(self, snapshot: BuildSnapshot) -> None:
+        families = QFontDatabase.applicationFontFamilies(self._font_id)
+        family_name = families[0] if families else snapshot.family_name
+
+        self._font_path_label.setText(f"Font: {snapshot.font_path}")
+        self._header_path_label.setText(f"Header: {snapshot.header_path}")
+        for source_name, card in self._cards.items():
+            card.update_font_preview(family_name, snapshot.mapping.get(source_name))
+
+
+def main() -> int:
+    app = QApplication(sys.argv)
+    auto_close_ms = os.environ.get("ICONFONTER_DEMO_AUTOCLOSE_MS")
+    if auto_close_ms:
+        QTimer.singleShot(int(auto_close_ms), app.quit)
+    window = LivePreviewWindow()
+    window.show()
+    return app.exec()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

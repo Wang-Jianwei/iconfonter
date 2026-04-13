@@ -1,0 +1,10 @@
+defaults:
+  glyph_name_prefix: demo-
+  header_namespace: Demo::Icons
+icons:
+  folder:
+    codepoint: 0xE120
+  spark:
+    codepoint: 0xE121
+  rocket:
+    codepoint: 0xE122
