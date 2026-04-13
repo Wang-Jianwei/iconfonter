@@ -9,7 +9,7 @@ from pathlib import Path
 from iconfonter.codegen import generate_cmake_fragment, generate_cpp_header, generate_html_preview, generate_qt_resource
 from iconfonter.config import FontConfig, IconData, IconOverride
 from iconfonter.font_compiler import compile_ttf, save_ttf
-from iconfonter.icon_config import load_icon_config, parse_codepoint
+from iconfonter.icon_config import load_icon_config, normalize_icon_key, parse_codepoint
 from iconfonter.svg_normalize import analyze_svg_features, extract_paths, normalize_svg, should_use_compat_backend
 from iconfonter.ufo_builder import build_ufo
 
@@ -20,43 +20,45 @@ BMP_PUA_END = 0xF8FF
 
 
 def run(config: FontConfig) -> None:
-    svg_files = sorted(config.svg_dir.glob("*.svg"))
+    svg_files = _collect_svg_files(config.svg_dir)
     if not svg_files:
         raise FileNotFoundError(f"No SVG files found in {config.svg_dir}")
+    source_names = {svg_file: _svg_source_name(config.svg_dir, svg_file) for svg_file in svg_files}
 
     icon_config = load_icon_config(config.config_file)
     resolved_config = _apply_icon_config_defaults(config, icon_config)
 
     resolved_config.output_dir.mkdir(parents=True, exist_ok=True)
-    validate_icon_overrides(svg_files, icon_config.icons)
-    assignments = load_or_create_codepoint_map(svg_files, resolved_config, icon_config.icons)
+    validate_icon_overrides(source_names.values(), icon_config.icons)
+    assignments = load_or_create_codepoint_map(source_names.values(), resolved_config, icon_config.icons)
 
     icons: list[IconData] = []
     used_glyph_names: set[str] = set()
     for svg_file in svg_files:
-        override = icon_config.icons.get(svg_file.stem, IconOverride())
+        source_name = source_names[svg_file]
+        override = icon_config.icons.get(source_name, IconOverride())
         try:
             features = analyze_svg_features(svg_file)
             normalized = normalize_svg(svg_file, resolved_config, features=features)
             paths, viewbox = extract_paths(normalized)
-            glyph_name = sanitize_glyph_name(_resolve_glyph_name(svg_file.stem, override, icon_config))
+            glyph_name = sanitize_glyph_name(_resolve_glyph_name(source_name, override, icon_config))
             if glyph_name in used_glyph_names:
                 raise ValueError(f"Duplicate glyph name after sanitization: {glyph_name}")
             used_glyph_names.add(glyph_name)
         except Exception as exc:
-            logger.warning("Skip %s: %s", svg_file.name, exc)
+            logger.warning("Skip %s: %s", source_name, exc)
             continue
 
         logger.info(
             "Use %s path for %s",
             "compat" if should_use_compat_backend(features, resolved_config) else "pure",
-            svg_file.name,
+            source_name,
         )
         icons.append(
             IconData(
-                source_name=svg_file.stem,
+                source_name=source_name,
                 glyph_name=glyph_name,
-                codepoint=assignments[svg_file.stem],
+                codepoint=assignments[source_name],
                 paths=paths,
                 viewbox=viewbox,
             )
@@ -95,7 +97,7 @@ def run(config: FontConfig) -> None:
 
 
 def load_or_create_codepoint_map(
-    svg_files: list[Path],
+    svg_source_names: list[str] | set[str] | tuple[str, ...],
     config: FontConfig,
     overrides: dict[str, IconOverride] | None = None,
 ) -> dict[str, int]:
@@ -105,7 +107,12 @@ def load_or_create_codepoint_map(
 
     if mapping_path.exists():
         raw_mapping = json.loads(mapping_path.read_text(encoding="utf-8"))
-        mapping = {name: _parse_codepoint(value) for name, value in raw_mapping.items()}
+        mapping: dict[str, int] = {}
+        for name, value in raw_mapping.items():
+            normalized_name = normalize_icon_key(name)
+            if normalized_name in mapping:
+                raise ValueError(f"Duplicate mapping entry after normalization: {normalized_name}")
+            mapping[normalized_name] = _parse_codepoint(value)
     else:
         mapping = {}
 
@@ -118,15 +125,14 @@ def load_or_create_codepoint_map(
     used_codepoints = set(mapping.values())
     next_codepoint = config.start_codepoint
 
-    for svg_file in svg_files:
-        stem = svg_file.stem
-        if stem in mapping:
+    for source_name in svg_source_names:
+        if source_name in mapping:
             continue
         while next_codepoint in used_codepoints:
             next_codepoint += 1
         if next_codepoint > BMP_PUA_END:
             raise ValueError("Icon count exceeded BMP PUA capacity")
-        mapping[stem] = next_codepoint
+        mapping[source_name] = next_codepoint
         used_codepoints.add(next_codepoint)
         next_codepoint += 1
 
@@ -162,8 +168,8 @@ def _validate_mapping(mapping: dict[str, int]) -> None:
             raise ValueError(f"Codepoint out of BMP PUA range: 0x{codepoint:04X}")
 
 
-def validate_icon_overrides(svg_files: list[Path], overrides: dict[str, IconOverride]) -> None:
-    svg_names = {svg_file.stem for svg_file in svg_files}
+def validate_icon_overrides(svg_source_names, overrides: dict[str, IconOverride]) -> None:
+    svg_names = set(svg_source_names)
     unknown = sorted(set(overrides) - svg_names)
     if unknown:
         raise ValueError(f"Config file contains unknown icons: {', '.join(unknown)}")
@@ -178,3 +184,12 @@ def _apply_icon_config_defaults(config: FontConfig, icon_config) -> FontConfig:
 def _resolve_glyph_name(source_name: str, override: IconOverride, icon_config) -> str:
     base_name = override.glyph_name or source_name
     return f"{icon_config.defaults.glyph_name_prefix}{base_name}"
+
+
+def _collect_svg_files(svg_dir: Path) -> list[Path]:
+    return sorted((path for path in svg_dir.rglob("*.svg") if path.is_file()), key=lambda path: _svg_source_name(svg_dir, path))
+
+
+def _svg_source_name(svg_dir: Path, svg_file: Path) -> str:
+    relative = svg_file.relative_to(svg_dir).with_suffix("")
+    return normalize_icon_key(relative.as_posix())

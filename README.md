@@ -28,6 +28,8 @@ python -m iconfonter ./icons -o ./dist -n MyIcons
 - `myicons.qrc`
 - `icon-codepoints.json`
 
+SVG 图标目录支持嵌套子文件夹。对于子文件夹中的图标，配置文件键和 `icon-codepoints.json` 映射键使用相对于输入目录的路径，并且不带 `.svg` 后缀，例如 `actions/home`。
+
 你可以通过 JSON 或 YAML 配置文件为单个图标指定 glyph 名和固定码点：
 
 ```yaml
@@ -85,7 +87,7 @@ iconfonter_generate_font(
 - `ICONFONTER_DEMOICONS_CMAKE_FILE`
 - `ICONFONTER_DEMOICONS_QRC_FILE`
 
-这个辅助模块会在 CMake configure 阶段扫描当前的 `*.svg` 集合。修改已有图标时可以正常触发重建；如果新增或删除了图标文件，需要重新执行一次 CMake configure 来刷新依赖列表。
+这个辅助模块会在 CMake configure 阶段递归扫描当前的 SVG 目录树。修改已有图标时可以正常触发重建；如果新增或删除了图标文件，需要重新执行一次 CMake configure 来刷新依赖列表。
 
 ## 开发
 

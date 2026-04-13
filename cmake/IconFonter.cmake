@@ -40,7 +40,7 @@ function(iconfonter_generate_font)
     set(_iconfonter_cmake "${ICONFONTER_OUTPUT_DIR}/${_iconfonter_name_lower}.cmake")
     set(_iconfonter_qrc "${ICONFONTER_OUTPUT_DIR}/${_iconfonter_name_lower}.qrc")
 
-    file(GLOB _iconfonter_svg_files "${ICONFONTER_SVG_DIR}/*.svg")
+    file(GLOB_RECURSE _iconfonter_svg_files LIST_DIRECTORIES false "${ICONFONTER_SVG_DIR}/*.svg")
 
     set(_iconfonter_command
         "${ICONFONTER_PYTHON_EXECUTABLE}" -m iconfonter

@@ -159,12 +159,12 @@ class FlowLayout(QLayout):
 
 
 class IconCard(QFrame):
-    def __init__(self, svg_path: Path, parent: QWidget | None = None) -> None:
+    def __init__(self, svg_path: Path, display_name: str, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._svg_path = svg_path
         self._svg_preview = QLabel()
         self._font_preview = QLabel("--")
-        self._name_label = QLabel(svg_path.stem)
+        self._name_label = QLabel(display_name)
         self._meta_label = QLabel("Waiting for first build")
         self._setup_ui()
 
@@ -402,10 +402,11 @@ class LivePreviewWindow(QMainWindow):
 
     def _refresh_watched_paths(self) -> None:
         existing = set(self._watcher.files()) | set(self._watcher.directories())
-        desired_files = {str(path) for path in sorted(self._svg_dir.glob("*.svg"))}
+        desired_files = {str(path) for path in _iter_svg_files(self._svg_dir)}
         if self._config_file.exists():
             desired_files.add(str(self._config_file))
         desired_dirs = {str(self._svg_dir), str(self._example_root)}
+        desired_dirs.update(str(path) for path in self._svg_dir.rglob("*") if path.is_dir())
 
         for path in sorted(existing - desired_files - desired_dirs):
             self._watcher.removePath(path)
@@ -423,10 +424,11 @@ class LivePreviewWindow(QMainWindow):
                 widget.deleteLater()
 
         self._cards.clear()
-        for svg_path in sorted(self._svg_dir.glob("*.svg")):
-            card = IconCard(svg_path)
+        for svg_path in _iter_svg_files(self._svg_dir):
+            source_name = _svg_source_name(self._svg_dir, svg_path)
+            card = IconCard(svg_path, source_name)
             self._cards_layout.addWidget(card)
-            self._cards[svg_path.stem] = card
+            self._cards[source_name] = card
 
     def _open_path(self, path: Path) -> None:
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
@@ -560,6 +562,14 @@ def _derive_preview_palette(svg_pixmap: QPixmap) -> PreviewPalette:
 
 def _relative_luminance(color: QColor) -> float:
     return 0.2126 * color.redF() + 0.7152 * color.greenF() + 0.0722 * color.blueF()
+
+
+def _iter_svg_files(svg_dir: Path) -> list[Path]:
+    return sorted((path for path in svg_dir.rglob("*.svg") if path.is_file()), key=lambda path: _svg_source_name(svg_dir, path))
+
+
+def _svg_source_name(svg_dir: Path, svg_path: Path) -> str:
+    return svg_path.relative_to(svg_dir).with_suffix("").as_posix()
 
 
 def main() -> int:

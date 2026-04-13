@@ -223,13 +223,57 @@ icons:
     ttfont = TTFont(str(output_dir / "ConfiguredIcons.ttf"))
     cmap = ttfont.getBestCmap()
 
-    assert "namespace UI::Icons" in header
+    assert "namespace UI {" in header
+    assert "namespace Icons {" in header
     assert "AppHome = 0xE120" in header
     assert "AppLoupe = 0xE000" in header
     assert mapping["home"] == "0xE120"
     assert mapping["search"] == "0xE000"
     assert cmap[0xE120] == "app_home"
     assert cmap[0xE000] == "app_loupe"
+
+
+def test_pipeline_supports_nested_svg_folders_and_relative_config_keys(tmp_path: Path) -> None:
+    fixtures = tmp_path / "fixtures"
+    (fixtures / "actions").mkdir(parents=True)
+    (fixtures / "navigation").mkdir(parents=True)
+    for destination in (fixtures / "actions" / "home.svg", fixtures / "navigation" / "home.svg"):
+        destination.write_text((FIXTURES / "home.svg").read_text(encoding="utf-8"), encoding="utf-8")
+
+    config_file = tmp_path / "icons.yaml"
+    config_file.write_text(
+        """
+defaults:
+    header_namespace: UI::Icons
+icons:
+    navigation/home:
+        glyph_name: nav-home
+        codepoint: 0xE120
+""".strip(),
+        encoding="utf-8",
+    )
+
+    output_dir = tmp_path / "dist"
+    run(
+        FontConfig(
+            svg_dir=fixtures,
+            output_dir=output_dir,
+            family_name="NestedIcons",
+            config_file=config_file,
+        )
+    )
+
+    header = (output_dir / "nestedicons.h").read_text(encoding="utf-8")
+    mapping = json.loads((output_dir / "icon-codepoints.json").read_text(encoding="utf-8"))
+    ttfont = TTFont(str(output_dir / "NestedIcons.ttf"))
+    cmap = ttfont.getBestCmap()
+
+    assert "ActionsHome = 0xE000" in header
+    assert "NavHome = 0xE120" in header
+    assert mapping["actions/home"] == "0xE000"
+    assert mapping["navigation/home"] == "0xE120"
+    assert cmap[0xE000] == "actions_home"
+    assert cmap[0xE120] == "nav_home"
 
 
 def test_pipeline_rejects_unknown_config_entries(tmp_path: Path) -> None:

@@ -3,6 +3,7 @@
 这个示例把 IconFonter 的完整流程放在了一个地方：
 
 - 监听一个 SVG 图标目录
+- 递归处理这个目录下的嵌套子文件夹
 - 当 SVG 变化时重建 TTF 图标字体
 - 在 Qt 应用里重新加载生成后的字体
 - 并排对比原始 SVG 预览和生成后的字体图标
@@ -11,7 +12,7 @@
 
 - `live_preview.py`：监听 `watched_icons/` 的 PySide6 应用
 - `icons.yaml`：用于稳定码点和 glyph 命名的示例配置文件
-- `watched_icons/`：可以实时修改的示例 SVG 图标目录
+- `watched_icons/`：可以实时修改的示例 SVG 图标目录，支持嵌套子文件夹
 - `generated/`：运行时生成 TTF / 头文件 / 映射文件的输出目录
 
 ## 安装

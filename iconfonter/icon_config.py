@@ -21,6 +21,16 @@ class IconConfig:
     icons: dict[str, IconOverride] = field(default_factory=dict)
 
 
+def normalize_icon_key(key: str) -> str:
+    normalized = key.strip().replace("\\", "/")
+    while normalized.startswith("./"):
+        normalized = normalized[2:]
+    normalized = normalized.strip("/")
+    if normalized.lower().endswith(".svg"):
+        normalized = normalized[:-4]
+    return normalized.strip("/")
+
+
 def load_icon_config(path: Path | None) -> IconConfig:
     if path is None:
         return IconConfig()
@@ -42,6 +52,9 @@ def load_icon_config(path: Path | None) -> IconConfig:
     for source_name, raw_override in raw_icons.items():
         if not isinstance(source_name, str):
             raise ValueError(f"Config icon keys must be strings: {path}")
+        source_name = normalize_icon_key(source_name)
+        if not source_name:
+            raise ValueError(f"Config icon key cannot be empty: {path}")
         if not isinstance(raw_override, dict):
             raise ValueError(f"Config for icon '{source_name}' must be an object")
 
@@ -51,6 +64,8 @@ def load_icon_config(path: Path | None) -> IconConfig:
 
         raw_codepoint = raw_override.get("codepoint")
         codepoint = None if raw_codepoint is None else parse_codepoint(raw_codepoint)
+        if source_name in icons:
+            raise ValueError(f"Duplicate config entry for icon '{source_name}' after normalization: {path}")
         icons[source_name] = IconOverride(glyph_name=glyph_name, codepoint=codepoint)
 
     return IconConfig(defaults=defaults, icons=icons)
