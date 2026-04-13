@@ -4,6 +4,7 @@ import copy
 import logging
 import math
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -43,6 +44,21 @@ class CompatResult:
     backend_name: str
     intermediate_path: Path | None
     warnings: list[str]
+
+
+@dataclass(frozen=True, slots=True)
+class _GradientStop:
+    offset: float
+    darkness: float
+
+
+@dataclass(frozen=True, slots=True)
+class _ResolvedGradient:
+    kind: str
+    units: str
+    attrs: dict[str, str]
+    transform: tuple[float, float, float, float, float, float]
+    stops: list[_GradientStop]
 
 
 def normalize_with_compat_backend(svg_path: Path, config: FontConfig) -> str:
@@ -147,9 +163,9 @@ def _convert_compat_output_to_picosvg(output_path: Path, svg_path: Path, config:
         candidate_path = rerendered_output
         svg_text = _read_svg_text(candidate_path)
 
-    if _contains_linear_gradient_fill(svg_text):
+    if _contains_gradient_fill(svg_text):
         expanded_gradient_input = candidate_path.with_name(f"{candidate_path.stem}.gradient-expanded.svg")
-        expanded_gradient_input.write_text(_expand_linear_gradient_fills(svg_text), encoding="utf-8")
+        expanded_gradient_input.write_text(_expand_gradient_fills(svg_text), encoding="utf-8")
         rerendered_output = candidate_path.with_name(f"{candidate_path.stem}.gradient-flattened.svg")
         run_inkscape_backend(expanded_gradient_input, rerendered_output, config)
         candidate_path = rerendered_output
@@ -211,12 +227,12 @@ def _expand_pattern_fills(svg_text: str) -> str:
     return ET.tostring(root, encoding="unicode")
 
 
-def _contains_linear_gradient_fill(svg_text: str) -> bool:
+def _contains_gradient_fill(svg_text: str) -> bool:
     root = ET.fromstring(svg_text)
     gradient_ids = {
         element.attrib["id"]
         for element in root.iter()
-        if _local_name(element.tag) == "linearGradient" and element.attrib.get("id")
+        if _local_name(element.tag) in {"linearGradient", "radialGradient"} and element.attrib.get("id")
     }
     return any(
         (fill_id := _extract_fill_reference(element)) is not None and fill_id in gradient_ids
@@ -224,7 +240,7 @@ def _contains_linear_gradient_fill(svg_text: str) -> bool:
     )
 
 
-def _expand_linear_gradient_fills(svg_text: str) -> str:
+def _expand_gradient_fills(svg_text: str) -> str:
     root = ET.fromstring(svg_text)
     namespace = _namespace_uri(root.tag)
     if namespace is not None:
@@ -233,20 +249,22 @@ def _expand_linear_gradient_fills(svg_text: str) -> str:
     gradients = {
         element.attrib["id"]: element
         for element in root.iter()
-        if _local_name(element.tag) == "linearGradient" and element.attrib.get("id")
+        if _local_name(element.tag) in {"linearGradient", "radialGradient"} and element.attrib.get("id")
     }
     if not gradients:
         return svg_text
 
     defs = _find_or_create_defs(root)
-    _expand_linear_gradients_in_parent(root, gradients, defs, root.tag)
-    _prune_linear_gradient_defs(root)
+    cache: dict[str, _ResolvedGradient | None] = {}
+    _expand_gradients_in_parent(root, gradients, cache, defs, root.tag)
+    _prune_gradient_defs(root)
     return ET.tostring(root, encoding="unicode")
 
 
-def _expand_linear_gradients_in_parent(
+def _expand_gradients_in_parent(
     parent: ET.Element,
     gradients: dict[str, ET.Element],
+    cache: dict[str, _ResolvedGradient | None],
     defs: ET.Element,
     sample_tag: str,
 ) -> bool:
@@ -256,7 +274,8 @@ def _expand_linear_gradients_in_parent(
         child = parent[index]
         gradient_id = _extract_fill_reference(child)
         if gradient_id is not None and gradient_id in gradients:
-            replacements = _materialize_linear_gradient_fill(child, gradients[gradient_id], defs, sample_tag)
+            resolved = _resolve_gradient_definition(gradient_id, gradients, cache)
+            replacements = _materialize_gradient_fill(child, resolved, defs, sample_tag)
             if replacements is not None:
                 tail = child.tail
                 parent.remove(child)
@@ -267,15 +286,84 @@ def _expand_linear_gradients_in_parent(
                 changed = True
                 index += len(replacements)
                 continue
-        if _expand_linear_gradients_in_parent(child, gradients, defs, sample_tag):
+        if _expand_gradients_in_parent(child, gradients, cache, defs, sample_tag):
             changed = True
         index += 1
     return changed
 
 
+def _resolve_gradient_definition(
+    gradient_id: str,
+    gradients: dict[str, ET.Element],
+    cache: dict[str, _ResolvedGradient | None],
+    stack: tuple[str, ...] = (),
+) -> _ResolvedGradient | None:
+    if gradient_id in cache:
+        return cache[gradient_id]
+    if gradient_id in stack:
+        cache[gradient_id] = None
+        return None
+
+    gradient = gradients.get(gradient_id)
+    if gradient is None:
+        cache[gradient_id] = None
+        return None
+
+    base: _ResolvedGradient | None = None
+    href_id = _extract_href_reference(gradient)
+    if href_id is not None:
+        base = _resolve_gradient_definition(href_id, gradients, cache, stack + (gradient_id,))
+
+    kind = _local_name(gradient.tag)
+    if base is not None and base.kind != kind:
+        cache[gradient_id] = None
+        return None
+
+    attrs = dict(base.attrs) if base is not None else {}
+    for attr_name, attr_value in gradient.attrib.items():
+        local_name = _local_name(attr_name)
+        if local_name not in {"id", "href"}:
+            attrs[local_name] = attr_value
+
+    transform = base.transform if base is not None else _identity_matrix()
+    local_transform = _parse_transform_matrix(gradient.attrib.get("gradientTransform"))
+    if local_transform is not None:
+        transform = _compose_matrices(transform, local_transform)
+
+    stops = list(base.stops) if base is not None else []
+    current_stops = _parse_gradient_stops(gradient)
+    if current_stops:
+        stops = current_stops
+
+    resolved = _ResolvedGradient(
+        kind=kind,
+        units=attrs.get("gradientUnits", "objectBoundingBox"),
+        attrs=attrs,
+        transform=transform,
+        stops=stops,
+    )
+    cache[gradient_id] = resolved
+    return resolved
+
+
+def _materialize_gradient_fill(
+    element: ET.Element,
+    gradient: _ResolvedGradient | None,
+    defs: ET.Element,
+    sample_tag: str,
+) -> list[ET.Element] | None:
+    if gradient is None:
+        return None
+    if gradient.kind == "linearGradient":
+        return _materialize_linear_gradient_fill(element, gradient, defs, sample_tag)
+    if gradient.kind == "radialGradient":
+        return _materialize_radial_gradient_fill(element, gradient, defs, sample_tag)
+    return None
+
+
 def _materialize_linear_gradient_fill(
     element: ET.Element,
-    gradient: ET.Element,
+    gradient: _ResolvedGradient,
     defs: ET.Element,
     sample_tag: str,
 ) -> list[ET.Element] | None:
@@ -292,7 +380,7 @@ def _materialize_linear_gradient_fill(
         return None
     x1, y1, x2, y2 = gradient_vector
 
-    stops = _parse_gradient_stops(gradient)
+    stops = gradient.stops
     if len(stops) < 2:
         return None
 
@@ -304,22 +392,30 @@ def _materialize_linear_gradient_fill(
 
     angle_deg = math.degrees(math.atan2(dy, dx))
     span = math.hypot(width, height) + max(width, height)
-    steps = max(24, min(72, int(length / 2)))
+    visible_length = _transformed_segment_length((x1, y1), (x2, y2), gradient.transform)
+    steps = max(24, min(96, int(max(length, visible_length) / 2)))
     band_width = length / steps
 
     clip_id = f"iconfonter-linear-gradient-clip-{uuid.uuid4().hex}"
     clip_path = ET.Element(_qualified_tag(sample_tag, "clipPath"), {"id": clip_id})
-    clip_path.append(_clone_without_ids(element))
+    clip_path.append(_clip_shape_clone(element))
     defs.append(clip_path)
 
     gradient_group = ET.Element(
         _qualified_tag(sample_tag, "g"),
         {
             "clip-path": f"url(#{clip_id})",
-            "transform": f"translate({x1:g} {y1:g}) rotate({angle_deg:g})",
         },
     )
     _copy_supported_group_attrs(element, gradient_group)
+    group_matrix = _compose_matrices(
+        _matrix_translate(x1, y1),
+        _matrix_rotate(angle_deg),
+        gradient.transform,
+    )
+    group_transform = _matrix_to_svg_transform(group_matrix)
+    if group_transform is not None:
+        gradient_group.attrib["transform"] = group_transform
 
     for step_index in range(steps):
         band_start = step_index * band_width
@@ -341,6 +437,75 @@ def _materialize_linear_gradient_fill(
             },
         )
         gradient_group.append(stripe)
+
+    if len(gradient_group) == 0:
+        return None
+
+    replacements = [gradient_group]
+    outline_clone = _outline_clone_without_fill(element)
+    if outline_clone is not None:
+        replacements.append(outline_clone)
+    return replacements
+
+
+def _materialize_radial_gradient_fill(
+    element: ET.Element,
+    gradient: _ResolvedGradient,
+    defs: ET.Element,
+    sample_tag: str,
+) -> list[ET.Element] | None:
+    bbox = _compute_element_bbox(element)
+    if bbox is None:
+        return None
+
+    radial = _resolve_radial_gradient_geometry(gradient, bbox)
+    if radial is None:
+        return None
+    cx, cy, radius, focal_radius = radial
+    if radius <= 1e-6:
+        return None
+
+    stops = gradient.stops
+    if len(stops) < 2:
+        return None
+
+    transformed_radius = _transformed_radial_extent(cx, cy, radius, gradient.transform)
+    steps = max(24, min(96, int(max(radius, transformed_radius) / 2)))
+    radial_step = max((radius - focal_radius) / steps, 1e-6)
+
+    clip_id = f"iconfonter-radial-gradient-clip-{uuid.uuid4().hex}"
+    clip_path = ET.Element(_qualified_tag(sample_tag, "clipPath"), {"id": clip_id})
+    clip_path.append(_clip_shape_clone(element))
+    defs.append(clip_path)
+
+    gradient_group = ET.Element(
+        _qualified_tag(sample_tag, "g"),
+        {"clip-path": f"url(#{clip_id})"},
+    )
+    _copy_supported_group_attrs(element, gradient_group)
+    group_transform = _matrix_to_svg_transform(gradient.transform)
+    if group_transform is not None:
+        gradient_group.attrib["transform"] = group_transform
+
+    for step_index in range(steps):
+        band_outer = focal_radius + (step_index + 1) * radial_step
+        band_center = (step_index + 0.5) / steps
+        darkness = _sample_gradient_darkness(stops, band_center)
+        if darkness <= 0.02:
+            continue
+
+        ring_width = max(0.35, radial_step * darkness)
+        band_inner = max(focal_radius, band_outer - ring_width)
+        ring_path = _build_annulus_path(cx, cy, band_outer, band_inner)
+        ring = ET.Element(
+            _qualified_tag(sample_tag, "path"),
+            {
+                "d": ring_path,
+                "fill": "#000000",
+                "fill-rule": "evenodd",
+            },
+        )
+        gradient_group.append(ring)
 
     if len(gradient_group) == 0:
         return None
@@ -402,7 +567,7 @@ def _materialize_pattern_fill(
 
     clip_id = f"iconfonter-pattern-clip-{uuid.uuid4().hex}"
     clip_path = ET.Element(_qualified_tag(sample_tag, "clipPath"), {"id": clip_id})
-    clip_shape = _clone_without_ids(element)
+    clip_shape = _clip_shape_clone(element)
     clip_path.append(clip_shape)
     defs.append(clip_path)
 
@@ -472,29 +637,44 @@ def _copy_supported_group_attrs(source: ET.Element, target: ET.Element) -> None:
             target.attrib[attr_name] = attr_value
 
 
-def _prune_linear_gradient_defs(root: ET.Element) -> None:
+def _prune_gradient_defs(root: ET.Element) -> None:
     for defs in list(root.iter()):
         if _local_name(defs.tag) != "defs":
             continue
         for child in list(defs):
-            if _local_name(child.tag) == "linearGradient":
+            if _local_name(child.tag) in {"linearGradient", "radialGradient"}:
                 defs.remove(child)
 
 
 def _resolve_linear_gradient_vector(
-    gradient: ET.Element,
+    gradient: _ResolvedGradient,
     bbox: tuple[float, float, float, float],
 ) -> tuple[float, float, float, float] | None:
-    units = gradient.attrib.get("gradientUnits", "objectBoundingBox")
+    units = gradient.units
     x, y, width, height = bbox
 
-    x1 = _resolve_gradient_coordinate(gradient.attrib.get("x1"), 0.0, x, width, units)
-    y1 = _resolve_gradient_coordinate(gradient.attrib.get("y1"), 0.0, y, height, units)
-    x2 = _resolve_gradient_coordinate(gradient.attrib.get("x2"), 1.0, x, width, units)
-    y2 = _resolve_gradient_coordinate(gradient.attrib.get("y2"), 0.0, y, height, units)
+    x1 = _resolve_gradient_coordinate(gradient.attrs.get("x1"), 0.0, x, width, units)
+    y1 = _resolve_gradient_coordinate(gradient.attrs.get("y1"), 0.0, y, height, units)
+    x2 = _resolve_gradient_coordinate(gradient.attrs.get("x2"), 1.0, x, width, units)
+    y2 = _resolve_gradient_coordinate(gradient.attrs.get("y2"), 0.0, y, height, units)
     if None in {x1, y1, x2, y2}:
         return None
     return (x1, y1, x2, y2)
+
+
+def _resolve_radial_gradient_geometry(
+    gradient: _ResolvedGradient,
+    bbox: tuple[float, float, float, float],
+) -> tuple[float, float, float, float] | None:
+    units = gradient.units
+    x, y, width, height = bbox
+    cx = _resolve_gradient_coordinate(gradient.attrs.get("cx"), 0.5, x, width, units)
+    cy = _resolve_gradient_coordinate(gradient.attrs.get("cy"), 0.5, y, height, units)
+    radius = _resolve_radial_length(gradient.attrs.get("r"), 0.5, width, height, units)
+    focal_radius = _resolve_radial_length(gradient.attrs.get("fr"), 0.0, width, height, units)
+    if None in {cx, cy, radius, focal_radius}:
+        return None
+    return (cx, cy, radius, focal_radius)
 
 
 def _resolve_gradient_coordinate(
@@ -521,17 +701,41 @@ def _resolve_gradient_coordinate(
     return numeric_value
 
 
-def _parse_gradient_stops(gradient: ET.Element) -> list[tuple[float, float]]:
-    stops: list[tuple[float, float]] = []
+def _resolve_radial_length(
+    raw_value: str | None,
+    default_value: float,
+    width: float,
+    height: float,
+    units: str,
+) -> float | None:
+    if raw_value is None:
+        raw_value = str(default_value)
+
+    text = raw_value.strip()
+    if text.endswith("%"):
+        ratio = float(text[:-1]) / 100.0
+        return ratio * max(width, height)
+
+    numeric_value = _parse_number(text)
+    if numeric_value is None:
+        return None
+
+    if units == "objectBoundingBox":
+        return numeric_value * max(width, height)
+    return numeric_value
+
+
+def _parse_gradient_stops(gradient: ET.Element) -> list[_GradientStop]:
+    stops: list[_GradientStop] = []
     for child in gradient:
         if _local_name(child.tag) != "stop":
             continue
         offset = _parse_stop_offset(child.attrib.get("offset"))
         darkness = _compute_stop_darkness(child)
         if offset is not None and darkness is not None:
-            stops.append((offset, darkness))
+            stops.append(_GradientStop(offset=offset, darkness=darkness))
 
-    stops.sort(key=lambda item: item[0])
+    stops.sort(key=lambda item: item.offset)
     return stops
 
 
@@ -562,21 +766,181 @@ def _compute_stop_darkness(stop: ET.Element) -> float | None:
     return max(0.0, min(1.0, darkness))
 
 
-def _sample_gradient_darkness(stops: list[tuple[float, float]], t: float) -> float:
-    if t <= stops[0][0]:
-        return stops[0][1]
-    if t >= stops[-1][0]:
-        return stops[-1][1]
+def _sample_gradient_darkness(stops: list[_GradientStop], t: float) -> float:
+    if t <= stops[0].offset:
+        return stops[0].darkness
+    if t >= stops[-1].offset:
+        return stops[-1].darkness
 
     for index in range(1, len(stops)):
-        left_offset, left_darkness = stops[index - 1]
-        right_offset, right_darkness = stops[index]
-        if t <= right_offset:
+        left_stop = stops[index - 1]
+        right_stop = stops[index]
+        if t <= right_stop.offset:
+            left_offset = left_stop.offset
+            right_offset = right_stop.offset
             span = max(right_offset - left_offset, 1e-6)
             ratio = (t - left_offset) / span
-            return left_darkness + (right_darkness - left_darkness) * ratio
+            return left_stop.darkness + (right_stop.darkness - left_stop.darkness) * ratio
 
-    return stops[-1][1]
+    return stops[-1].darkness
+
+
+def _build_annulus_path(cx: float, cy: float, outer_radius: float, inner_radius: float) -> str:
+    outer = (
+        f"M {cx + outer_radius:g} {cy:g} "
+        f"A {outer_radius:g} {outer_radius:g} 0 1 0 {cx - outer_radius:g} {cy:g} "
+        f"A {outer_radius:g} {outer_radius:g} 0 1 0 {cx + outer_radius:g} {cy:g} Z"
+    )
+    if inner_radius <= 1e-6:
+        return outer
+    inner = (
+        f"M {cx + inner_radius:g} {cy:g} "
+        f"A {inner_radius:g} {inner_radius:g} 0 1 0 {cx - inner_radius:g} {cy:g} "
+        f"A {inner_radius:g} {inner_radius:g} 0 1 0 {cx + inner_radius:g} {cy:g} Z"
+    )
+    return f"{outer} {inner}"
+
+
+def _transformed_segment_length(
+    start: tuple[float, float],
+    end: tuple[float, float],
+    transform: tuple[float, float, float, float, float, float],
+) -> float:
+    transformed_start = _apply_matrix(transform, *start)
+    transformed_end = _apply_matrix(transform, *end)
+    return math.hypot(transformed_end[0] - transformed_start[0], transformed_end[1] - transformed_start[1])
+
+
+def _transformed_radial_extent(
+    cx: float,
+    cy: float,
+    radius: float,
+    transform: tuple[float, float, float, float, float, float],
+) -> float:
+    center = _apply_matrix(transform, cx, cy)
+    sample_points = [
+        _apply_matrix(transform, cx + radius, cy),
+        _apply_matrix(transform, cx - radius, cy),
+        _apply_matrix(transform, cx, cy + radius),
+        _apply_matrix(transform, cx, cy - radius),
+    ]
+    return max(math.hypot(point[0] - center[0], point[1] - center[1]) for point in sample_points)
+
+
+def _extract_href_reference(element: ET.Element) -> str | None:
+    href = element.attrib.get("href") or element.attrib.get("{http://www.w3.org/1999/xlink}href")
+    if href and href.startswith("#"):
+        return href[1:]
+    return None
+
+
+def _identity_matrix() -> tuple[float, float, float, float, float, float]:
+    return (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
+
+
+def _matrix_translate(tx: float, ty: float) -> tuple[float, float, float, float, float, float]:
+    return (1.0, 0.0, 0.0, 1.0, tx, ty)
+
+
+def _matrix_scale(sx: float, sy: float) -> tuple[float, float, float, float, float, float]:
+    return (sx, 0.0, 0.0, sy, 0.0, 0.0)
+
+
+def _matrix_rotate(angle_deg: float) -> tuple[float, float, float, float, float, float]:
+    angle_rad = math.radians(angle_deg)
+    cos_a = math.cos(angle_rad)
+    sin_a = math.sin(angle_rad)
+    return (cos_a, sin_a, -sin_a, cos_a, 0.0, 0.0)
+
+
+def _matrix_skew_x(angle_deg: float) -> tuple[float, float, float, float, float, float]:
+    return (1.0, 0.0, math.tan(math.radians(angle_deg)), 1.0, 0.0, 0.0)
+
+
+def _matrix_skew_y(angle_deg: float) -> tuple[float, float, float, float, float, float]:
+    return (1.0, math.tan(math.radians(angle_deg)), 0.0, 1.0, 0.0, 0.0)
+
+
+def _compose_matrices(
+    *matrices: tuple[float, float, float, float, float, float],
+) -> tuple[float, float, float, float, float, float]:
+    result = _identity_matrix()
+    for matrix in matrices:
+        result = _multiply_matrices(result, matrix)
+    return result
+
+
+def _multiply_matrices(
+    left: tuple[float, float, float, float, float, float],
+    right: tuple[float, float, float, float, float, float],
+) -> tuple[float, float, float, float, float, float]:
+    a1, b1, c1, d1, e1, f1 = left
+    a2, b2, c2, d2, e2, f2 = right
+    return (
+        a2 * a1 + c2 * b1,
+        b2 * a1 + d2 * b1,
+        a2 * c1 + c2 * d1,
+        b2 * c1 + d2 * d1,
+        a2 * e1 + c2 * f1 + e2,
+        b2 * e1 + d2 * f1 + f2,
+    )
+
+
+def _apply_matrix(
+    matrix: tuple[float, float, float, float, float, float],
+    x: float,
+    y: float,
+) -> tuple[float, float]:
+    a, b, c, d, e, f = matrix
+    return (a * x + c * y + e, b * x + d * y + f)
+
+
+def _parse_transform_matrix(text: str | None) -> tuple[float, float, float, float, float, float] | None:
+    if text is None or not text.strip():
+        return None
+
+    matrix = _identity_matrix()
+    for match in re.finditer(r"([A-Za-z]+)\s*\(([^)]*)\)", text):
+        transform_name = match.group(1)
+        args = [float(part) for part in re.split(r"[\s,]+", match.group(2).strip()) if part]
+        current: tuple[float, float, float, float, float, float]
+        if transform_name == "matrix" and len(args) == 6:
+            current = (args[0], args[1], args[2], args[3], args[4], args[5])
+        elif transform_name == "translate" and args:
+            current = _matrix_translate(args[0], args[1] if len(args) > 1 else 0.0)
+        elif transform_name == "scale" and args:
+            current = _matrix_scale(args[0], args[1] if len(args) > 1 else args[0])
+        elif transform_name == "rotate" and args:
+            if len(args) == 1:
+                current = _matrix_rotate(args[0])
+            elif len(args) == 3:
+                current = _compose_matrices(
+                    _matrix_translate(-args[1], -args[2]),
+                    _matrix_rotate(args[0]),
+                    _matrix_translate(args[1], args[2]),
+                )
+            else:
+                continue
+        elif transform_name == "skewX" and len(args) == 1:
+            current = _matrix_skew_x(args[0])
+        elif transform_name == "skewY" and len(args) == 1:
+            current = _matrix_skew_y(args[0])
+        else:
+            continue
+        matrix = _compose_matrices(matrix, current)
+    return matrix
+
+
+def _matrix_to_svg_transform(matrix: tuple[float, float, float, float, float, float]) -> str | None:
+    if _is_identity_matrix(matrix):
+        return None
+    a, b, c, d, e, f = matrix
+    return f"matrix({a:.8g} {b:.8g} {c:.8g} {d:.8g} {e:.8g} {f:.8g})"
+
+
+def _is_identity_matrix(matrix: tuple[float, float, float, float, float, float]) -> bool:
+    identity = _identity_matrix()
+    return all(abs(current - expected) <= 1e-9 for current, expected in zip(matrix, identity))
 
 
 def _compute_element_bbox(element: ET.Element) -> tuple[float, float, float, float] | None:
@@ -802,6 +1166,21 @@ def _clone_without_ids(element: ET.Element) -> ET.Element:
     clone = copy.deepcopy(element)
     for node in clone.iter():
         node.attrib.pop("id", None)
+    return clone
+
+
+def _clip_shape_clone(element: ET.Element) -> ET.Element:
+    clone = _clone_without_ids(element)
+    for node in clone.iter():
+        node.attrib.pop("fill", None)
+        node.attrib.pop("stroke", None)
+        style_map = _parse_style_map(node.attrib.get("style"))
+        for style_name in ("fill", "stroke", "stroke-width", "stroke-opacity", "fill-opacity"):
+            style_map.pop(style_name, None)
+        if style_map:
+            node.attrib["style"] = ";".join(f"{key}: {value}" for key, value in style_map.items())
+        else:
+            node.attrib.pop("style", None)
     return clone
 
 

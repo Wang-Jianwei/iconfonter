@@ -77,7 +77,22 @@ def test_pipeline_routes_masked_svg_with_mocked_compat_backend(monkeypatch, tmp_
     assert (output_dir / "CompatIcons.ttf").exists()
 
 
-@pytest.mark.parametrize("fixture_name", ["masked.svg", "clipped.svg", "filtered.svg", "opacity.svg", "patterned.svg", "image.svg", "nested_use.svg"])
+@pytest.mark.parametrize(
+    "fixture_name",
+    [
+        "masked.svg",
+        "clipped.svg",
+        "filtered.svg",
+        "linear_gradient.svg",
+        "linear_gradient_href.svg",
+        "linear_gradient_transform.svg",
+        "radial_gradient.svg",
+        "opacity.svg",
+        "patterned.svg",
+        "image.svg",
+        "nested_use.svg",
+    ],
+)
 def test_pipeline_routes_complex_svg_with_mocked_compat_backend(monkeypatch, tmp_path: Path, fixture_name: str) -> None:
     fixtures = tmp_path / "fixtures"
     fixtures.mkdir()

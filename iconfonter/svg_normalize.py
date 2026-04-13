@@ -14,6 +14,7 @@ COMPLEX_FEATURES = {
     "mask",
     "filter",
     "linearGradient",
+    "radialGradient",
     "pattern",
     "image",
     "symbol-use",
@@ -40,6 +41,8 @@ def analyze_svg_features(svg_path: Path) -> set[str]:
             features.add("filter")
         elif tag == "linearGradient":
             features.add("linearGradient")
+        elif tag == "radialGradient":
+            features.add("radialGradient")
         elif tag == "pattern":
             features.add("pattern")
         elif tag == "image":
