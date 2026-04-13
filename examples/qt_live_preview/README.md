@@ -1,59 +1,59 @@
-# Qt Live Preview Demo
+# Qt 实时预览示例
 
-This example shows the full IconFonter loop in one place:
+这个示例把 IconFonter 的完整流程放在了一个地方：
 
-- watch a folder of SVG icons
-- rebuild a TTF icon font when SVGs change
-- reload the generated font inside a Qt application
-- compare the original SVG preview with the generated font icon side by side
+- 监听一个 SVG 图标目录
+- 当 SVG 变化时重建 TTF 图标字体
+- 在 Qt 应用里重新加载生成后的字体
+- 并排对比原始 SVG 预览和生成后的字体图标
 
-## What Is Included
+## 包含内容
 
-- `live_preview.py`: PySide6 app that watches `watched_icons/`
-- `icons.yaml`: example config file for stable codepoints and glyph naming
-- `watched_icons/`: sample SVG icons you can edit live
-- `generated/`: runtime output directory for the generated TTF/header/mapping
+- `live_preview.py`：监听 `watched_icons/` 的 PySide6 应用
+- `icons.yaml`：用于稳定码点和 glyph 命名的示例配置文件
+- `watched_icons/`：可以实时修改的示例 SVG 图标目录
+- `generated/`：运行时生成 TTF / 头文件 / 映射文件的输出目录
 
-## Install
+## 安装
 
-From the repository root:
+从仓库根目录执行：
 
 ```bash
 pip install -e .[examples]
 ```
 
-Optional complex-SVG compatibility backend:
+复杂 SVG 的可选兼容后端：
 
 ```bash
 winget install Inkscape.Inkscape
 ```
 
-## Run
+## 运行
 
-From the repository root:
+从仓库根目录执行：
 
 ```bash
 python examples/qt_live_preview/live_preview.py
 ```
 
-## Demo Flow
+## 演示流程
 
-1. Launch the app.
-2. Edit an SVG under `examples/qt_live_preview/watched_icons/`.
-3. Save the file.
-4. The app rebuilds the font, reloads it, and refreshes the preview cards.
+1. 启动应用。
+2. 修改 `examples/qt_live_preview/watched_icons/` 下的任意一个 SVG。
+3. 保存文件。
+4. 应用会重建字体、重新加载字体，并刷新预览卡片。
 
-Each card shows:
+每张卡片会显示：
 
-- the source SVG rendering
-- the generated font glyph rendering
-- the assigned Unicode codepoint
+- 源 SVG 的渲染结果
+- 生成后的字体字形渲染结果
+- 分配到的 Unicode 码点
 
-The SVG preview background is chosen from the rendered icon colors, but it is always a solid black, white, or gray panel with no gradient.
+SVG 预览背景会根据渲染后的图标颜色来选择，但始终是纯黑、纯白或纯灰的纯色面板，不会使用渐变。
 
-## Notes
+## 说明
 
-- The watcher monitors both the SVG folder and the example config file.
-- Font builds run in a background Qt worker thread, so the window stays responsive while the TTF is rebuilt.
-- The app uses the same `iconfonter.pipeline.run()` code path as the main tool.
-- Output files are written to `examples/qt_live_preview/generated/`.
+- 监听器会同时监控 SVG 目录和示例配置文件。
+- 字体构建运行在 Qt 的后台 worker 线程里，因此在重建 TTF 时窗口仍然保持响应。
+- 这个应用使用的就是主工具同一条 `iconfonter.pipeline.run()` 代码路径。
+- 输出文件会写入 `examples/qt_live_preview/generated/`。

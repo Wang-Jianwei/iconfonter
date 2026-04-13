@@ -1,26 +1,26 @@
 # IconFonter
 
-IconFonter converts SVG icon sets into TTF icon fonts and generates a Qt-friendly C++ header, a CMake integration fragment, and a Qt resource file.
+IconFonter 可以把 SVG 图标集转换成 TTF 图标字体，并同时生成适合 Qt 使用的 C++ 头文件、CMake 集成片段和 Qt 资源文件。
 
-## Install
+## 安装
 
 ```bash
 pip install -e .
 ```
 
-Optional high-compatibility SVG preprocessing can use Inkscape:
+如果需要更高兼容性的 SVG 预处理，可以安装 Inkscape：
 
 ```bash
 winget install Inkscape.Inkscape
 ```
 
-## Usage
+## 用法
 
 ```bash
 python -m iconfonter ./icons -o ./dist -n MyIcons
 ```
 
-By default the output directory now contains:
+默认情况下，输出目录会包含以下文件：
 
 - `MyIcons.ttf`
 - `myicons.h`
@@ -28,7 +28,7 @@ By default the output directory now contains:
 - `myicons.qrc`
 - `icon-codepoints.json`
 
-Per-icon glyph names and fixed codepoints can be supplied through a JSON or YAML config file:
+你可以通过 JSON 或 YAML 配置文件为单个图标指定 glyph 名和固定码点：
 
 ```yaml
 defaults:
@@ -46,20 +46,20 @@ icons:
 python -m iconfonter ./icons -o ./dist -n MyIcons --config ./icons.yaml
 ```
 
-`defaults.glyph_name_prefix` is applied to all final glyph names. For example, `app-` turns `home` into `app_home`, and a configured `glyph_name: loupe` into `app_loupe` after sanitization. `defaults.header_namespace` overrides the generated C++ namespace for that config.
+`defaults.glyph_name_prefix` 会应用到所有最终 glyph 名上。例如，`app-` 会把 `home` 变成 `app_home`，也会把配置里的 `glyph_name: loupe` 在清洗后变成 `app_loupe`。`defaults.header_namespace` 会覆盖这份配置对应的生成 C++ 命名空间。
 
-Configured codepoints are reserved first. Remaining icons reuse stable values from `icon-codepoints.json`, and new icons receive the next free BMP PUA codepoint.
+显式配置的码点会优先保留。其余图标会优先复用 `icon-codepoints.json` 中已有的稳定映射，新图标则会分配下一个可用的 BMP PUA 码点。
 
-For complex SVGs, the Inkscape compatibility path now also expands nested `<use>` / `<symbol>` references before the final picosvg normalization step.
+对于复杂 SVG，Inkscape 兼容路径现在还会在最终执行 picosvg 规范化前展开嵌套的 `<use>` / `<symbol>` 引用。
 
-## Examples
+## 示例
 
-- `examples/qt_live_preview/`: a PySide6 Qt app that watches an SVG folder, rebuilds the font automatically, reloads the generated TTF, and shows source SVG vs final font icon side by side.
-- `examples/cmake_qt_widget_app/`: a Qt Widgets + CMake example aimed at Qt 5.6+ + MinGW on Windows that runs IconFonter during the build, compiles the generated header, and embeds the generated font through the generated `.qrc` file.
+- `examples/qt_live_preview/`：一个 PySide6 Qt 应用，会监听 SVG 目录、自动重建字体、重新加载生成的 TTF，并并排展示源 SVG 与最终字体图标。
+- `examples/cmake_qt_widget_app/`：一个面向 Windows 上 Qt 5.6+ + MinGW 的 Qt Widgets + CMake 示例，会在构建阶段运行 IconFonter、编译生成的头文件，并通过生成的 `.qrc` 文件嵌入字体。
 
-## CMake Integration
+## CMake 集成
 
-The repository now includes `cmake/IconFonter.cmake` with a helper function:
+仓库现在提供了 `cmake/IconFonter.cmake`，其中包含一个辅助函数：
 
 ```cmake
 list(APPEND CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake")
@@ -74,9 +74,9 @@ iconfonter_generate_font(
 )
 ```
 
-The helper is intended to work with CMake 3.12 or newer.
+这个辅助模块面向 CMake 3.12 及以上版本。
 
-That function exposes variables such as:
+该函数会导出如下变量：
 
 - `ICONFONTER_DEMOICONS_TARGET`
 - `ICONFONTER_DEMOICONS_INTERFACE_TARGET`
@@ -85,8 +85,8 @@ That function exposes variables such as:
 - `ICONFONTER_DEMOICONS_CMAKE_FILE`
 - `ICONFONTER_DEMOICONS_QRC_FILE`
 
-The helper scans the current `*.svg` set during CMake configure time. Editing existing icons rebuilds normally; after adding or removing icon files, rerun CMake configure so the dependency list is refreshed.
+这个辅助模块会在 CMake configure 阶段扫描当前的 `*.svg` 集合。修改已有图标时可以正常触发重建；如果新增或删除了图标文件，需要重新执行一次 CMake configure 来刷新依赖列表。
 
-## Development
+## 开发
 
-See [docs/development.md](docs/development.md).
+参见 [docs/development.md](docs/development.md)。
