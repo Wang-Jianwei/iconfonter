@@ -1,10 +1,11 @@
 include_guard(GLOBAL)
 
+get_filename_component(_ICONFONTER_MODULE_ROOT "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
+
 function(iconfonter_generate_font)
     set(options)
     set(oneValueArgs NAME SVG_DIR OUTPUT_DIR CONFIG_FILE NAMESPACE PYTHON_EXECUTABLE OUTPUT_PREFIX)
     cmake_parse_arguments(ICONFONTER "${options}" "${oneValueArgs}" "" ${ARGN})
-    get_filename_component(_iconfonter_module_root "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/.." ABSOLUTE)
 
     if(NOT ICONFONTER_NAME)
         message(FATAL_ERROR "iconfonter_generate_font requires NAME")
@@ -64,7 +65,7 @@ function(iconfonter_generate_font)
         COMMAND "${CMAKE_COMMAND}" -E make_directory "${ICONFONTER_OUTPUT_DIR}"
         COMMAND ${_iconfonter_command}
         DEPENDS ${_iconfonter_svg_files} ${ICONFONTER_CONFIG_FILE}
-        WORKING_DIRECTORY "${_iconfonter_module_root}"
+        WORKING_DIRECTORY "${_ICONFONTER_MODULE_ROOT}"
         VERBATIM
         COMMENT "Generating ${ICONFONTER_NAME} icon font"
     )

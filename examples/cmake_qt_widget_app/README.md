@@ -6,7 +6,7 @@ This example shows a small Qt Widgets application that lets CMake call IconFonte
 
 - Qt 5.6 or newer with MinGW
 - A compiler with C++11 support or newer
-- CMake 3.16+
+- CMake 3.12+
 - A Python interpreter that can import `iconfonter`
 
 The example CMakeLists is written against Qt 5 APIs and keeps Qt 6 compatibility, but the intended floor is Qt 5.6 + MinGW on Windows.

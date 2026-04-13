@@ -74,6 +74,8 @@ iconfonter_generate_font(
 )
 ```
 
+The helper is intended to work with CMake 3.12 or newer.
+
 That function exposes variables such as:
 
 - `ICONFONTER_DEMOICONS_TARGET`
