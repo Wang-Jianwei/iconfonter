@@ -21,6 +21,8 @@ cmake --build build/cmake_qt_widget_app
 
 If your Qt 5.12 MinGW kit is installed in a different directory, replace `C:/Qt/5.12.12/mingw73_64` with the matching path.
 
+By default the example prefers the repository-local `.venv` Python when it exists. If you want to force a different interpreter, add `-DICONFONTER_EXAMPLE_PYTHON_EXECUTABLE=...` during CMake configure.
+
 The build generates these files under the example build directory:
 
 - `generated/DemoIcons.ttf`
