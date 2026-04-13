@@ -12,6 +12,8 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from pathlib import Path
 
+from fontTools.pens.boundsPen import BoundsPen
+from fontTools.svgLib.path import parse_path
 from picosvg.svg import SVG
 
 from iconfonter.config import FontConfig
@@ -143,6 +145,14 @@ def _convert_compat_output_to_picosvg(output_path: Path, svg_path: Path, config:
         rerendered_output = output_path.with_name(f"{output_path.stem}.pattern-flattened.svg")
         run_inkscape_backend(expanded_pattern_input, rerendered_output, config)
         candidate_path = rerendered_output
+        svg_text = _read_svg_text(candidate_path)
+
+    if _contains_linear_gradient_fill(svg_text):
+        expanded_gradient_input = candidate_path.with_name(f"{candidate_path.stem}.gradient-expanded.svg")
+        expanded_gradient_input.write_text(_expand_linear_gradient_fills(svg_text), encoding="utf-8")
+        rerendered_output = candidate_path.with_name(f"{candidate_path.stem}.gradient-flattened.svg")
+        run_inkscape_backend(expanded_gradient_input, rerendered_output, config)
+        candidate_path = rerendered_output
 
     try:
         return SVG.parse(str(candidate_path)).topicosvg().tostring()
@@ -199,6 +209,147 @@ def _expand_pattern_fills(svg_text: str) -> str:
     _expand_pattern_fills_in_parent(root, patterns, viewbox, defs)
     _prune_pattern_defs(root)
     return ET.tostring(root, encoding="unicode")
+
+
+def _contains_linear_gradient_fill(svg_text: str) -> bool:
+    root = ET.fromstring(svg_text)
+    gradient_ids = {
+        element.attrib["id"]
+        for element in root.iter()
+        if _local_name(element.tag) == "linearGradient" and element.attrib.get("id")
+    }
+    return any(
+        (fill_id := _extract_fill_reference(element)) is not None and fill_id in gradient_ids
+        for element in root.iter()
+    )
+
+
+def _expand_linear_gradient_fills(svg_text: str) -> str:
+    root = ET.fromstring(svg_text)
+    namespace = _namespace_uri(root.tag)
+    if namespace is not None:
+        ET.register_namespace("", namespace)
+
+    gradients = {
+        element.attrib["id"]: element
+        for element in root.iter()
+        if _local_name(element.tag) == "linearGradient" and element.attrib.get("id")
+    }
+    if not gradients:
+        return svg_text
+
+    defs = _find_or_create_defs(root)
+    _expand_linear_gradients_in_parent(root, gradients, defs, root.tag)
+    _prune_linear_gradient_defs(root)
+    return ET.tostring(root, encoding="unicode")
+
+
+def _expand_linear_gradients_in_parent(
+    parent: ET.Element,
+    gradients: dict[str, ET.Element],
+    defs: ET.Element,
+    sample_tag: str,
+) -> bool:
+    changed = False
+    index = 0
+    while index < len(parent):
+        child = parent[index]
+        gradient_id = _extract_fill_reference(child)
+        if gradient_id is not None and gradient_id in gradients:
+            replacements = _materialize_linear_gradient_fill(child, gradients[gradient_id], defs, sample_tag)
+            if replacements is not None:
+                tail = child.tail
+                parent.remove(child)
+                for offset, replacement in enumerate(replacements):
+                    if offset == len(replacements) - 1:
+                        replacement.tail = tail
+                    parent.insert(index + offset, replacement)
+                changed = True
+                index += len(replacements)
+                continue
+        if _expand_linear_gradients_in_parent(child, gradients, defs, sample_tag):
+            changed = True
+        index += 1
+    return changed
+
+
+def _materialize_linear_gradient_fill(
+    element: ET.Element,
+    gradient: ET.Element,
+    defs: ET.Element,
+    sample_tag: str,
+) -> list[ET.Element] | None:
+    bbox = _compute_element_bbox(element)
+    if bbox is None:
+        return None
+
+    x, y, width, height = bbox
+    if width <= 0 or height <= 0:
+        return None
+
+    gradient_vector = _resolve_linear_gradient_vector(gradient, bbox)
+    if gradient_vector is None:
+        return None
+    x1, y1, x2, y2 = gradient_vector
+
+    stops = _parse_gradient_stops(gradient)
+    if len(stops) < 2:
+        return None
+
+    dx = x2 - x1
+    dy = y2 - y1
+    length = math.hypot(dx, dy)
+    if length <= 1e-6:
+        return None
+
+    angle_deg = math.degrees(math.atan2(dy, dx))
+    span = math.hypot(width, height) + max(width, height)
+    steps = max(24, min(72, int(length / 2)))
+    band_width = length / steps
+
+    clip_id = f"iconfonter-linear-gradient-clip-{uuid.uuid4().hex}"
+    clip_path = ET.Element(_qualified_tag(sample_tag, "clipPath"), {"id": clip_id})
+    clip_path.append(_clone_without_ids(element))
+    defs.append(clip_path)
+
+    gradient_group = ET.Element(
+        _qualified_tag(sample_tag, "g"),
+        {
+            "clip-path": f"url(#{clip_id})",
+            "transform": f"translate({x1:g} {y1:g}) rotate({angle_deg:g})",
+        },
+    )
+    _copy_supported_group_attrs(element, gradient_group)
+
+    for step_index in range(steps):
+        band_start = step_index * band_width
+        band_center = (step_index + 0.5) / steps
+        darkness = _sample_gradient_darkness(stops, band_center)
+        if darkness <= 0.02:
+            continue
+
+        stripe_width = max(0.35, band_width * darkness)
+        stripe_x = band_start + (band_width - stripe_width) / 2
+        stripe = ET.Element(
+            _qualified_tag(sample_tag, "rect"),
+            {
+                "x": f"{stripe_x:g}",
+                "y": f"{-span:g}",
+                "width": f"{stripe_width:g}",
+                "height": f"{2 * span:g}",
+                "fill": "#000000",
+            },
+        )
+        gradient_group.append(stripe)
+
+    if len(gradient_group) == 0:
+        return None
+
+    replacements = [gradient_group]
+    outline_clone = _outline_clone_without_fill(element)
+    if outline_clone is not None:
+        replacements.append(outline_clone)
+    return replacements
 
 
 def _expand_pattern_fills_in_parent(
@@ -319,6 +470,221 @@ def _copy_supported_group_attrs(source: ET.Element, target: ET.Element) -> None:
         attr_value = source.attrib.get(attr_name)
         if attr_value is not None:
             target.attrib[attr_name] = attr_value
+
+
+def _prune_linear_gradient_defs(root: ET.Element) -> None:
+    for defs in list(root.iter()):
+        if _local_name(defs.tag) != "defs":
+            continue
+        for child in list(defs):
+            if _local_name(child.tag) == "linearGradient":
+                defs.remove(child)
+
+
+def _resolve_linear_gradient_vector(
+    gradient: ET.Element,
+    bbox: tuple[float, float, float, float],
+) -> tuple[float, float, float, float] | None:
+    units = gradient.attrib.get("gradientUnits", "objectBoundingBox")
+    x, y, width, height = bbox
+
+    x1 = _resolve_gradient_coordinate(gradient.attrib.get("x1"), 0.0, x, width, units)
+    y1 = _resolve_gradient_coordinate(gradient.attrib.get("y1"), 0.0, y, height, units)
+    x2 = _resolve_gradient_coordinate(gradient.attrib.get("x2"), 1.0, x, width, units)
+    y2 = _resolve_gradient_coordinate(gradient.attrib.get("y2"), 0.0, y, height, units)
+    if None in {x1, y1, x2, y2}:
+        return None
+    return (x1, y1, x2, y2)
+
+
+def _resolve_gradient_coordinate(
+    raw_value: str | None,
+    default_value: float,
+    origin: float,
+    size: float,
+    units: str,
+) -> float | None:
+    if raw_value is None:
+        raw_value = str(default_value)
+
+    text = raw_value.strip()
+    if text.endswith("%"):
+        ratio = float(text[:-1]) / 100.0
+        return origin + ratio * size
+
+    numeric_value = _parse_number(text)
+    if numeric_value is None:
+        return None
+
+    if units == "objectBoundingBox":
+        return origin + numeric_value * size
+    return numeric_value
+
+
+def _parse_gradient_stops(gradient: ET.Element) -> list[tuple[float, float]]:
+    stops: list[tuple[float, float]] = []
+    for child in gradient:
+        if _local_name(child.tag) != "stop":
+            continue
+        offset = _parse_stop_offset(child.attrib.get("offset"))
+        darkness = _compute_stop_darkness(child)
+        if offset is not None and darkness is not None:
+            stops.append((offset, darkness))
+
+    stops.sort(key=lambda item: item[0])
+    return stops
+
+
+def _parse_stop_offset(value: str | None) -> float | None:
+    if value is None:
+        return None
+    text = value.strip()
+    if text.endswith("%"):
+        return max(0.0, min(1.0, float(text[:-1]) / 100.0))
+    parsed = _parse_number(text)
+    if parsed is None:
+        return None
+    return max(0.0, min(1.0, parsed))
+
+
+def _compute_stop_darkness(stop: ET.Element) -> float | None:
+    style_map = _parse_style_map(stop.attrib.get("style"))
+    color_value = stop.attrib.get("stop-color") or style_map.get("stop-color") or "#000000"
+    opacity_value = stop.attrib.get("stop-opacity") or style_map.get("stop-opacity") or "1"
+    rgb = _parse_color(color_value)
+    opacity = _parse_number(opacity_value, 1.0)
+    if rgb is None or opacity is None:
+        return None
+
+    red, green, blue = rgb
+    luminance = (0.2126 * red + 0.7152 * green + 0.0722 * blue) / 255.0
+    darkness = (1.0 - luminance) * max(0.0, min(1.0, opacity))
+    return max(0.0, min(1.0, darkness))
+
+
+def _sample_gradient_darkness(stops: list[tuple[float, float]], t: float) -> float:
+    if t <= stops[0][0]:
+        return stops[0][1]
+    if t >= stops[-1][0]:
+        return stops[-1][1]
+
+    for index in range(1, len(stops)):
+        left_offset, left_darkness = stops[index - 1]
+        right_offset, right_darkness = stops[index]
+        if t <= right_offset:
+            span = max(right_offset - left_offset, 1e-6)
+            ratio = (t - left_offset) / span
+            return left_darkness + (right_darkness - left_darkness) * ratio
+
+    return stops[-1][1]
+
+
+def _compute_element_bbox(element: ET.Element) -> tuple[float, float, float, float] | None:
+    tag = _local_name(element.tag)
+    if tag == "rect":
+        x = _parse_number(element.attrib.get("x"), 0.0)
+        y = _parse_number(element.attrib.get("y"), 0.0)
+        width = _parse_number(element.attrib.get("width"))
+        height = _parse_number(element.attrib.get("height"))
+        if None in {x, y, width, height}:
+            return None
+        return (x, y, width, height)
+
+    if tag == "circle":
+        cx = _parse_number(element.attrib.get("cx"), 0.0)
+        cy = _parse_number(element.attrib.get("cy"), 0.0)
+        radius = _parse_number(element.attrib.get("r"))
+        if radius is None:
+            return None
+        return (cx - radius, cy - radius, radius * 2, radius * 2)
+
+    if tag == "ellipse":
+        cx = _parse_number(element.attrib.get("cx"), 0.0)
+        cy = _parse_number(element.attrib.get("cy"), 0.0)
+        rx = _parse_number(element.attrib.get("rx"))
+        ry = _parse_number(element.attrib.get("ry"))
+        if None in {rx, ry}:
+            return None
+        return (cx - rx, cy - ry, rx * 2, ry * 2)
+
+    if tag == "line":
+        x1 = _parse_number(element.attrib.get("x1"), 0.0)
+        y1 = _parse_number(element.attrib.get("y1"), 0.0)
+        x2 = _parse_number(element.attrib.get("x2"), 0.0)
+        y2 = _parse_number(element.attrib.get("y2"), 0.0)
+        return (min(x1, x2), min(y1, y2), abs(x2 - x1), abs(y2 - y1))
+
+    if tag in {"polygon", "polyline"}:
+        points = _parse_points_list(element.attrib.get("points"))
+        if not points:
+            return None
+        xs = [point[0] for point in points]
+        ys = [point[1] for point in points]
+        return (min(xs), min(ys), max(xs) - min(xs), max(ys) - min(ys))
+
+    if tag == "path":
+        path_data = element.attrib.get("d", "").strip()
+        if not path_data:
+            return None
+        pen = BoundsPen(None)
+        parse_path(path_data, pen)
+        if pen.bounds is None:
+            return None
+        left, bottom, right, top = pen.bounds
+        return (left, bottom, right - left, top - bottom)
+
+    return None
+
+
+def _parse_points_list(value: str | None) -> list[tuple[float, float]]:
+    if not value:
+        return []
+    parts = value.replace(",", " ").split()
+    if len(parts) % 2 != 0:
+        return []
+
+    points: list[tuple[float, float]] = []
+    for index in range(0, len(parts), 2):
+        points.append((float(parts[index]), float(parts[index + 1])))
+    return points
+
+
+def _parse_style_map(style: str | None) -> dict[str, str]:
+    if not style:
+        return {}
+
+    style_map: dict[str, str] = {}
+    for part in style.split(";"):
+        key, _, value = part.partition(":")
+        key = key.strip()
+        value = value.strip()
+        if key and value:
+            style_map[key] = value
+    return style_map
+
+
+def _parse_color(value: str) -> tuple[int, int, int] | None:
+    text = value.strip().lower()
+    named_colors = {
+        "black": (0, 0, 0),
+        "white": (255, 255, 255),
+        "red": (255, 0, 0),
+        "green": (0, 128, 0),
+        "blue": (0, 0, 255),
+    }
+    if text in named_colors:
+        return named_colors[text]
+
+    if text.startswith("#") and len(text) == 7:
+        return (int(text[1:3], 16), int(text[3:5], 16), int(text[5:7], 16))
+    if text.startswith("#") and len(text) == 4:
+        return (int(text[1] * 2, 16), int(text[2] * 2, 16), int(text[3] * 2, 16))
+    if text.startswith("rgb(") and text.endswith(")"):
+        parts = [part.strip() for part in text[4:-1].split(",")]
+        if len(parts) != 3:
+            return None
+        return (int(float(parts[0])), int(float(parts[1])), int(float(parts[2])))
+    return None
 
 
 def _find_or_create_defs(root: ET.Element) -> ET.Element:

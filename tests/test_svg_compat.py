@@ -117,7 +117,7 @@ def test_run_inkscape_backend_real_file(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(_resolve_inkscape_command() is None, reason="Inkscape is not installed")
-@pytest.mark.parametrize("fixture_name", ["clipped.svg", "filtered.svg", "opacity.svg", "patterned.svg"])
+@pytest.mark.parametrize("fixture_name", ["clipped.svg", "filtered.svg", "linear_gradient.svg", "opacity.svg", "patterned.svg"])
 def test_normalize_with_compat_backend_handles_real_complex_vectors(fixture_name: str, tmp_path: Path) -> None:
     svg_path = tmp_path / fixture_name
     svg_path.write_text((FIXTURES / fixture_name).read_text(encoding="utf-8"), encoding="utf-8")
@@ -131,6 +131,18 @@ def test_normalize_with_compat_backend_handles_real_complex_vectors(fixture_name
 def test_normalize_with_compat_backend_materializes_pattern_fill(tmp_path: Path) -> None:
     svg_path = tmp_path / "patterned.svg"
     svg_path.write_text((FIXTURES / "patterned.svg").read_text(encoding="utf-8"), encoding="utf-8")
+
+    normalized = normalize_with_compat_backend(svg_path, FontConfig(svg_dir=tmp_path))
+    paths, _viewbox = extract_paths(normalized)
+
+    assert "url(#" not in normalized
+    assert len(paths) > 10
+
+
+@pytest.mark.skipif(_resolve_inkscape_command() is None, reason="Inkscape is not installed")
+def test_normalize_with_compat_backend_materializes_linear_gradient_fill(tmp_path: Path) -> None:
+    svg_path = tmp_path / "linear_gradient.svg"
+    svg_path.write_text((FIXTURES / "linear_gradient.svg").read_text(encoding="utf-8"), encoding="utf-8")
 
     normalized = normalize_with_compat_backend(svg_path, FontConfig(svg_dir=tmp_path))
     paths, _viewbox = extract_paths(normalized)

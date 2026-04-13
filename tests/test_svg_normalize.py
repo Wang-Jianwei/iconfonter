@@ -39,6 +39,7 @@ def test_analyze_svg_features_detects_evenodd(tmp_path: Path) -> None:
     [
         ("clipped.svg", "clipPath"),
         ("filtered.svg", "filter"),
+        ("linear_gradient.svg", "linearGradient"),
         ("opacity.svg", "opacity"),
         ("patterned.svg", "pattern"),
         ("image.svg", "image"),
