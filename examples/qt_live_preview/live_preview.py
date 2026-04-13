@@ -18,6 +18,7 @@ from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLayout,
@@ -102,7 +103,7 @@ class FlowLayout(QLayout):
             return self._items.pop(index)
         return None
 
-    def expandingDirections(self) -> Qt.Orientations:
+    def expandingDirections(self):
         return Qt.Orientation(0)
 
     def hasHeightForWidth(self) -> bool:
@@ -122,13 +123,13 @@ class FlowLayout(QLayout):
         size = QSize()
         for item in self._items:
             size = size.expandedTo(item.minimumSize())
-        left, top, right, bottom = self.getContentsMargins()
-        size += QSize(left + right, top + bottom)
+        margins = self.contentsMargins()
+        size += QSize(margins.left() + margins.right(), margins.top() + margins.bottom())
         return size
 
     def _do_layout(self, rect: QRect, test_only: bool) -> int:
-        left, top, right, bottom = self.getContentsMargins()
-        effective_rect = rect.adjusted(left, top, -right, -bottom)
+        margins = self.contentsMargins()
+        effective_rect = rect.adjusted(margins.left(), margins.top(), -margins.right(), -margins.bottom())
         x = effective_rect.x()
         y = effective_rect.y()
         line_height = 0
@@ -148,7 +149,7 @@ class FlowLayout(QLayout):
             x = next_x + self._h_spacing
             line_height = max(line_height, item_size.height())
 
-        return y + line_height - rect.y() + bottom
+        return y + line_height - rect.y() + margins.bottom()
 
 
 class IconCard(QFrame):
