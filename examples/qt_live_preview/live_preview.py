@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
 import logging
 import os
@@ -59,6 +60,7 @@ class BuildSnapshot:
     cache_hits: int
     total_icons: int
     duration_ms: int
+    parallel_workers: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,6 +77,23 @@ class CachedIconBuild:
 class BuildResult:
     snapshot: BuildSnapshot
     cache: dict[str, CachedIconBuild]
+
+
+@dataclass(frozen=True, slots=True)
+class PendingIconBuild:
+    svg_file: Path
+    source_name: str
+    glyph_name: str
+    codepoint: int
+    mtime_ns: int
+    size: int
+
+
+@dataclass(frozen=True, slots=True)
+class ProcessedIconBuild:
+    paths: tuple[str, ...]
+    viewbox: tuple[float, float, float, float]
+    used_compat: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -122,51 +141,78 @@ def build_snapshot(config: FontConfig, previous_cache: dict[str, CachedIconBuild
     next_cache: dict[str, CachedIconBuild] = {}
     icons: list[IconData] = []
     used_glyph_names: set[str] = set()
+    pending_builds: list[PendingIconBuild] = []
 
     for svg_file in svg_files:
         source_name = source_names[svg_file]
         override = icon_config.icons.get(source_name, IconOverride())
         try:
             glyph_name = sanitize_glyph_name(_resolve_glyph_name(source_name, override, icon_config))
-            if glyph_name in used_glyph_names:
-                raise ValueError(f"Duplicate glyph name after sanitization: {glyph_name}")
-
             stat = svg_file.stat()
             cached = previous_cache.get(source_name)
             if cached is not None and cached.mtime_ns == stat.st_mtime_ns and cached.size == stat.st_size and cached.compat_signature == compat_signature:
-                paths = list(cached.paths)
-                viewbox = cached.viewbox
+                if glyph_name in used_glyph_names:
+                    raise ValueError(f"Duplicate glyph name after sanitization: {glyph_name}")
                 cache_hits += 1
+                used_glyph_names.add(glyph_name)
+                next_cache[source_name] = cached
+                icons.append(
+                    IconData(
+                        source_name=source_name,
+                        glyph_name=glyph_name,
+                        codepoint=assignments[source_name],
+                        paths=list(cached.paths),
+                        viewbox=cached.viewbox,
+                    )
+                )
             else:
-                features = analyze_svg_features(svg_file)
-                normalized = normalize_svg(svg_file, resolved_config, features=features)
-                paths, viewbox = extract_paths(normalized)
-                logger.info(
-                    "Use %s path for %s",
-                    "compat" if should_use_compat_backend(features, resolved_config) else "pure",
-                    source_name,
+                pending_builds.append(
+                    PendingIconBuild(
+                        svg_file=svg_file,
+                        source_name=source_name,
+                        glyph_name=glyph_name,
+                        codepoint=assignments[source_name],
+                        mtime_ns=stat.st_mtime_ns,
+                        size=stat.st_size,
+                    )
                 )
         except Exception as exc:
             logger.warning("Skip %s: %s", source_name, exc)
             continue
 
-        used_glyph_names.add(glyph_name)
+    parallel_workers = _preview_parallel_workers(len(pending_builds))
+    processed = _process_pending_builds(pending_builds, resolved_config, parallel_workers)
+    for pending in pending_builds:
+        if pending.glyph_name in used_glyph_names:
+            logger.warning("Skip %s: Duplicate glyph name after sanitization: %s", pending.source_name, pending.glyph_name)
+            continue
 
-        next_cache[source_name] = CachedIconBuild(
-            source_name=source_name,
-            mtime_ns=stat.st_mtime_ns,
-            size=stat.st_size,
+        result = processed[pending.source_name]
+        if isinstance(result, Exception):
+            logger.warning("Skip %s: %s", pending.source_name, result)
+            continue
+
+        used_glyph_names.add(pending.glyph_name)
+        logger.info(
+            "Use %s path for %s",
+            "compat" if result.used_compat else "pure",
+            pending.source_name,
+        )
+        next_cache[pending.source_name] = CachedIconBuild(
+            source_name=pending.source_name,
+            mtime_ns=pending.mtime_ns,
+            size=pending.size,
             compat_signature=compat_signature,
-            paths=tuple(paths),
-            viewbox=viewbox,
+            paths=result.paths,
+            viewbox=result.viewbox,
         )
         icons.append(
             IconData(
-                source_name=source_name,
-                glyph_name=glyph_name,
-                codepoint=assignments[source_name],
-                paths=paths,
-                viewbox=viewbox,
+                source_name=pending.source_name,
+                glyph_name=pending.glyph_name,
+                codepoint=pending.codepoint,
+                paths=list(result.paths),
+                viewbox=result.viewbox,
             )
         )
 
@@ -209,6 +255,7 @@ def build_snapshot(config: FontConfig, previous_cache: dict[str, CachedIconBuild
         cache_hits=cache_hits,
         total_icons=len(icons),
         duration_ms=int((time.perf_counter() - started_at) * 1000),
+        parallel_workers=parallel_workers,
     )
     return BuildResult(snapshot=snapshot, cache=next_cache)
 
@@ -218,6 +265,52 @@ def _compat_signature(config: FontConfig) -> tuple[str, str, int]:
         config.compatibility_mode.lower(),
         config.compat_backend or "",
         config.compat_timeout_sec,
+    )
+
+
+def _preview_parallel_workers(pending_count: int) -> int:
+    if pending_count <= 1:
+        return pending_count
+    cpu_count = os.cpu_count() or 1
+    return max(1, min(4, cpu_count, pending_count))
+
+
+def _process_pending_builds(
+    pending_builds: list[PendingIconBuild],
+    config: FontConfig,
+    parallel_workers: int,
+) -> dict[str, ProcessedIconBuild | Exception]:
+    if not pending_builds:
+        return {}
+
+    results: dict[str, ProcessedIconBuild | Exception] = {}
+    if parallel_workers <= 1:
+        for pending in pending_builds:
+            try:
+                results[pending.source_name] = _process_svg_for_preview(pending.svg_file, config)
+            except Exception as exc:
+                results[pending.source_name] = exc
+        return results
+
+    with ThreadPoolExecutor(max_workers=parallel_workers, thread_name_prefix="iconfonter-preview") as executor:
+        futures = {executor.submit(_process_svg_for_preview, pending.svg_file, config): pending.source_name for pending in pending_builds}
+        for future in as_completed(futures):
+            source_name = futures[future]
+            try:
+                results[source_name] = future.result()
+            except Exception as exc:
+                results[source_name] = exc
+    return results
+
+
+def _process_svg_for_preview(svg_file: Path, config: FontConfig) -> ProcessedIconBuild:
+    features = analyze_svg_features(svg_file)
+    normalized = normalize_svg(svg_file, config, features=features)
+    paths, viewbox = extract_paths(normalized)
+    return ProcessedIconBuild(
+        paths=tuple(paths),
+        viewbox=viewbox,
+        used_compat=should_use_compat_backend(features, config),
     )
 
 
@@ -706,10 +799,10 @@ class LivePreviewWindow(QMainWindow):
             self._apply_snapshot(snapshot)
             self._successful_builds += 1
             self._append_log(
-                f"Build complete: {snapshot.font_path.name} in {snapshot.duration_ms} ms ({snapshot.cache_hits}/{snapshot.total_icons} cached)"
+                f"Build complete: {snapshot.font_path.name} in {snapshot.duration_ms} ms ({snapshot.cache_hits}/{snapshot.total_icons} cached, {snapshot.parallel_workers} workers)"
             )
             self._set_build_progress_complete(
-                f"Build complete in {snapshot.duration_ms} ms ({snapshot.cache_hits}/{snapshot.total_icons} cached)"
+                f"Build complete in {snapshot.duration_ms} ms ({snapshot.cache_hits}/{snapshot.total_icons} cached, {snapshot.parallel_workers} workers)"
             )
             if os.environ.get("ICONFONTER_DEMO_EXIT_ON_FIRST_BUILD") == "1" and self._successful_builds >= 1:
                 self._exit_after_build = True
