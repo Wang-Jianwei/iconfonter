@@ -26,6 +26,8 @@ cmake --build build/cmake_qt_widget_app
 
 默认情况下，如果仓库内存在 `.venv`，这个示例会优先使用其中的 Python。如果你想强制指定别的解释器，可以在 CMake configure 时额外传入 `-DICONFONTER_EXAMPLE_PYTHON_EXECUTABLE=...`。
 
+字体生成阶段默认会使用 IconFonter 的自动并行 SVG 预处理。如果你需要固定工作线程数，可以在自己的 `iconfonter_generate_font(...)` 调用里传入 `PARALLEL_WORKERS <N>`。
+
 构建完成后，会在示例的构建目录下生成这些文件：
 
 - `generated/DemoIcons.ttf`

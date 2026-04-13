@@ -20,13 +20,19 @@ winget install Inkscape.Inkscape
 python -m iconfonter ./icons -o ./dist -n MyIcons
 ```
 
-如果输入目录较大，可以通过 `--parallel-workers` 并行预处理 SVG。这个并行只作用于单图标的分析、规范化和路径提取阶段；最终 UFO/TTF 编译仍然是串行的。例如：
+IconFonter 默认会自动并行预处理 SVG。这个并行只作用于单图标的分析、规范化和路径提取阶段；最终 UFO/TTF 编译仍然是串行的。
+
+```bash
+python -m iconfonter ./icons -o ./dist -n MyIcons
+```
+
+如果你想显式控制工作线程数，可以传入 `--parallel-workers`：
 
 ```bash
 python -m iconfonter ./icons -o ./dist -n MyIcons --parallel-workers 4
 ```
 
-将 `--parallel-workers` 设为 `0` 时，会自动按当前机器 CPU 数选择工作线程数，最多 4 个。
+将 `--parallel-workers` 设为 `0` 时，会自动按当前机器 CPU 数选择工作线程数，最多 4 个；这也是当前默认行为。
 
 默认情况下，输出目录会包含以下文件：
 
@@ -81,10 +87,13 @@ iconfonter_generate_font(
   OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated"
   CONFIG_FILE "${CMAKE_CURRENT_SOURCE_DIR}/icons.yaml"
   NAMESPACE Demo::Icons
+  PARALLEL_WORKERS 0
 )
 ```
 
 这个辅助模块面向 CMake 3.12 及以上版本。
+
+`PARALLEL_WORKERS` 会透传到 `iconfonter --parallel-workers`。传 `0` 表示自动并行，最多 4 个工作线程；不传时也会使用命令行默认值，也就是自动并行。
 
 该函数会导出如下变量：
 

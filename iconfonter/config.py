@@ -19,7 +19,7 @@ class FontConfig:
     compatibility_mode: str = "auto"
     compat_backend: str | None = "inkscape"
     compat_timeout_sec: int = 15
-    parallel_workers: int = 1
+    parallel_workers: int = 0
     temp_dir: Path | None = None
     keep_intermediate: bool = False
     generate_header: bool = True
