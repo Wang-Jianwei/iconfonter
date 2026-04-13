@@ -13,7 +13,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from PySide6.QtCore import QFileSystemWatcher, QObject, QPoint, QRect, QSize, QThread, QTimer, Qt, QUrl, Signal, Slot
-from PySide6.QtGui import QColor, QDesktopServices, QFont, QFontDatabase, QPainter, QPixmap
+from PySide6.QtGui import QColor, QDesktopServices, QFont, QFontDatabase, QLinearGradient, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
     QApplication,
@@ -47,6 +47,12 @@ class BuildSnapshot:
     font_path: Path
     header_path: Path
     mapping: dict[str, int]
+
+
+@dataclass(frozen=True, slots=True)
+class PreviewPalette:
+    background: QColor
+    accent: QColor
 
 
 class BuildWorker(QObject):
@@ -201,12 +207,27 @@ class IconCard(QFrame):
 
     def _render_svg_preview(self) -> None:
         renderer = QSvgRenderer(str(self._svg_path))
+        svg_pixmap = QPixmap(96, 96)
+        svg_pixmap.fill(Qt.GlobalColor.transparent)
+
+        svg_painter = QPainter(svg_pixmap)
+        renderer.render(svg_painter)
+        svg_painter.end()
+
+        palette = _derive_preview_palette(svg_pixmap)
         pixmap = QPixmap(96, 96)
         pixmap.fill(Qt.GlobalColor.transparent)
 
         painter = QPainter(pixmap)
-        painter.fillRect(pixmap.rect(), QColor("#F4F1E8"))
-        renderer.render(painter)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        preview_rect = pixmap.rect().adjusted(4, 4, -4, -4)
+        gradient = QLinearGradient(preview_rect.topLeft(), preview_rect.bottomRight())
+        gradient.setColorAt(0.0, palette.background.lighter(108))
+        gradient.setColorAt(1.0, palette.background.darker(112))
+        painter.setPen(palette.accent)
+        painter.setBrush(gradient)
+        painter.drawRoundedRect(preview_rect, 18, 18)
+        painter.drawPixmap(0, 0, svg_pixmap)
         painter.end()
 
         self._svg_preview.setPixmap(pixmap)
@@ -502,6 +523,49 @@ class LivePreviewWindow(QMainWindow):
         self._header_path_label.setText(f"Header: {snapshot.header_path}")
         for source_name, card in self._cards.items():
             card.update_font_preview(family_name, snapshot.mapping.get(source_name))
+
+
+def _derive_preview_palette(svg_pixmap: QPixmap) -> PreviewPalette:
+    image = svg_pixmap.toImage()
+    red_sum = 0.0
+    green_sum = 0.0
+    blue_sum = 0.0
+    alpha_sum = 0.0
+
+    for y in range(image.height()):
+        for x in range(image.width()):
+            color = image.pixelColor(x, y)
+            alpha = color.alphaF()
+            if alpha <= 0.0:
+                continue
+            red_sum += color.redF() * alpha
+            green_sum += color.greenF() * alpha
+            blue_sum += color.blueF() * alpha
+            alpha_sum += alpha
+
+    if alpha_sum <= 0.0:
+        return PreviewPalette(background=QColor("#1D3445"), accent=QColor("#E3EDF3"))
+
+    dominant = QColor.fromRgbF(red_sum / alpha_sum, green_sum / alpha_sum, blue_sum / alpha_sum)
+    hue = dominant.hslHueF()
+    saturation = dominant.hslSaturationF()
+    if hue < 0.0:
+        hue = 0.58
+
+    contrast_hue = (hue + 0.5) % 1.0 if saturation >= 0.08 else 0.58
+    luminance = _relative_luminance(dominant)
+    if luminance >= 0.58:
+        background = QColor.fromHslF(contrast_hue, max(0.16, min(0.34, saturation * 0.65 + 0.08)), 0.18)
+        accent = QColor.fromHslF(contrast_hue, 0.30, 0.44, 0.92)
+    else:
+        background = QColor.fromHslF(contrast_hue, max(0.08, min(0.20, saturation * 0.32 + 0.06)), 0.88)
+        accent = QColor.fromHslF(contrast_hue, 0.22, 0.72, 0.92)
+
+    return PreviewPalette(background=background, accent=accent)
+
+
+def _relative_luminance(color: QColor) -> float:
+    return 0.2126 * color.redF() + 0.7152 * color.greenF() + 0.0722 * color.blueF()
 
 
 def main() -> int:
