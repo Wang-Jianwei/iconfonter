@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import sys
+import time
 import traceback
 from dataclasses import dataclass
 from pathlib import Path
@@ -36,11 +37,17 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from iconfonter.config import FontConfig
-from iconfonter.pipeline import run
+from iconfonter.codegen import generate_cmake_fragment, generate_cpp_header, generate_html_preview, generate_qt_resource
+from iconfonter.config import FontConfig, IconData, IconOverride
+from iconfonter.font_compiler import compile_ttf, save_ttf
+from iconfonter.icon_config import load_icon_config
+from iconfonter.pipeline import _apply_icon_config_defaults, _collect_svg_files, _resolve_glyph_name, _svg_source_name, load_or_create_codepoint_map, sanitize_glyph_name, validate_icon_overrides
+from iconfonter.svg_normalize import analyze_svg_features, extract_paths, normalize_svg, should_use_compat_backend
+from iconfonter.ufo_builder import build_ufo
 
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,6 +56,25 @@ class BuildSnapshot:
     font_path: Path
     header_path: Path
     mapping: dict[str, int]
+    cache_hits: int
+    total_icons: int
+    duration_ms: int
+
+
+@dataclass(frozen=True, slots=True)
+class CachedIconBuild:
+    source_name: str
+    mtime_ns: int
+    size: int
+    compat_signature: tuple[str, str, int]
+    paths: tuple[str, ...]
+    viewbox: tuple[float, float, float, float]
+
+
+@dataclass(frozen=True, slots=True)
+class BuildResult:
+    snapshot: BuildSnapshot
+    cache: dict[str, CachedIconBuild]
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,30 +86,133 @@ class PreviewPalette:
 class BuildWorker(QObject):
     finished = Signal(object, object)
 
-    def __init__(self, config: FontConfig) -> None:
+    def __init__(self, config: FontConfig, icon_cache: dict[str, CachedIconBuild]) -> None:
         super().__init__()
         self._config = config
+        self._icon_cache = icon_cache
 
     @Slot()
     def build(self) -> None:
         try:
-            snapshot = build_snapshot(self._config)
+            result = build_snapshot(self._config, self._icon_cache)
         except Exception:
             self.finished.emit(None, traceback.format_exc())
             return
 
-        self.finished.emit(snapshot, None)
+        self.finished.emit(result, None)
 
 
-def build_snapshot(config: FontConfig) -> BuildSnapshot:
-    run(config)
+def build_snapshot(config: FontConfig, previous_cache: dict[str, CachedIconBuild] | None = None) -> BuildResult:
+    started_at = time.perf_counter()
+    previous_cache = previous_cache or {}
+    svg_files = _collect_svg_files(config.svg_dir)
+    if not svg_files:
+        raise FileNotFoundError(f"No SVG files found in {config.svg_dir}")
+
+    source_names = {svg_file: _svg_source_name(config.svg_dir, svg_file) for svg_file in svg_files}
+    icon_config = load_icon_config(config.config_file)
+    resolved_config = _apply_icon_config_defaults(config, icon_config)
+    resolved_config.output_dir.mkdir(parents=True, exist_ok=True)
+
+    validate_icon_overrides(source_names.values(), icon_config.icons)
+    assignments = load_or_create_codepoint_map(source_names.values(), resolved_config, icon_config.icons)
+
+    compat_signature = _compat_signature(resolved_config)
+    cache_hits = 0
+    next_cache: dict[str, CachedIconBuild] = {}
+    icons: list[IconData] = []
+    used_glyph_names: set[str] = set()
+
+    for svg_file in svg_files:
+        source_name = source_names[svg_file]
+        override = icon_config.icons.get(source_name, IconOverride())
+        glyph_name = sanitize_glyph_name(_resolve_glyph_name(source_name, override, icon_config))
+        if glyph_name in used_glyph_names:
+            raise ValueError(f"Duplicate glyph name after sanitization: {glyph_name}")
+        used_glyph_names.add(glyph_name)
+
+        stat = svg_file.stat()
+        cached = previous_cache.get(source_name)
+        if cached is not None and cached.mtime_ns == stat.st_mtime_ns and cached.size == stat.st_size and cached.compat_signature == compat_signature:
+            paths = list(cached.paths)
+            viewbox = cached.viewbox
+            cache_hits += 1
+        else:
+            features = analyze_svg_features(svg_file)
+            normalized = normalize_svg(svg_file, resolved_config, features=features)
+            paths, viewbox = extract_paths(normalized)
+            logger.info(
+                "Use %s path for %s",
+                "compat" if should_use_compat_backend(features, resolved_config) else "pure",
+                source_name,
+            )
+
+        next_cache[source_name] = CachedIconBuild(
+            source_name=source_name,
+            mtime_ns=stat.st_mtime_ns,
+            size=stat.st_size,
+            compat_signature=compat_signature,
+            paths=tuple(paths),
+            viewbox=viewbox,
+        )
+        icons.append(
+            IconData(
+                source_name=source_name,
+                glyph_name=glyph_name,
+                codepoint=assignments[source_name],
+                paths=paths,
+                viewbox=viewbox,
+            )
+        )
+
+    if not icons:
+        raise RuntimeError("No valid SVG icons were produced")
+
+    ufo_font = build_ufo(icons, resolved_config)
+    ttfont = compile_ttf(ufo_font)
+
+    ttf_path = resolved_config.output_dir / f"{resolved_config.family_name}.ttf"
+    save_ttf(ttfont, ttf_path)
+
+    header_path = resolved_config.output_dir / f"{resolved_config.family_name.lower()}.h"
+    cmake_path = resolved_config.output_dir / f"{resolved_config.family_name.lower()}.cmake"
+    qrc_path = resolved_config.output_dir / f"{resolved_config.family_name.lower()}.qrc"
     mapping_path = config.effective_mapping_file
+    if resolved_config.generate_header:
+        header = generate_cpp_header(icons, resolved_config)
+        header_path.write_text(header, encoding="utf-8")
+
+    if resolved_config.generate_qrc:
+        qrc = generate_qt_resource(resolved_config, ttf_path)
+        qrc_path.write_text(qrc, encoding="utf-8")
+
+    if resolved_config.generate_cmake:
+        cmake_fragment = generate_cmake_fragment(icons, resolved_config, ttf_path, header_path, mapping_path, qrc_path)
+        cmake_path.write_text(cmake_fragment, encoding="utf-8")
+
+    if resolved_config.generate_preview:
+        html = generate_html_preview(icons, resolved_config, ttf_path)
+        html_path = resolved_config.output_dir / "preview.html"
+        html_path.write_text(html, encoding="utf-8")
+
     raw_mapping = json.loads(mapping_path.read_text(encoding="utf-8"))
-    return BuildSnapshot(
-        family_name=config.family_name,
-        font_path=config.output_dir / f"{config.family_name}.ttf",
-        header_path=config.output_dir / f"{config.family_name.lower()}.h",
+    snapshot = BuildSnapshot(
+        family_name=resolved_config.family_name,
+        font_path=ttf_path,
+        header_path=header_path,
         mapping={name: int(codepoint, 16) for name, codepoint in raw_mapping.items()},
+        cache_hits=cache_hits,
+        total_icons=len(icons),
+        duration_ms=int((time.perf_counter() - started_at) * 1000),
+    )
+    return BuildResult(snapshot=snapshot, cache=next_cache)
+
+
+def _compat_signature(config: FontConfig) -> tuple[str, str, int]:
+    return (
+        config.compatibility_mode.lower(),
+        config.compat_backend or "",
+        config.compat_timeout_sec,
     )
 
 
@@ -239,6 +368,9 @@ class IconCard(QFrame):
         self._current_codepoint = codepoint
         self._apply_font_preview()
 
+    def refresh_source_preview(self) -> None:
+        self._render_svg_preview()
+
     def set_font_point_size(self, point_size: int) -> None:
         self._font_point_size = point_size
         self._apply_font_preview()
@@ -287,6 +419,7 @@ class LivePreviewWindow(QMainWindow):
         self._source_state: tuple[tuple[str, int, int], ...] = ()
         self._font_preview_size = 28
         self._exit_after_build = False
+        self._icon_cache: dict[str, CachedIconBuild] = {}
 
         self._cards_layout = FlowLayout(h_spacing=14, v_spacing=14)
         self._log = QTextEdit()
@@ -345,7 +478,7 @@ class LivePreviewWindow(QMainWindow):
 
         zoom_title = QLabel("Font Size")
         zoom_title.setStyleSheet("font-size: 16px; font-weight: 700; color: #102530;")
-        self._font_size_slider.setRange(16, 72)
+        self._font_size_slider.setRange(10, 72)
         self._font_size_slider.setSingleStep(2)
         self._font_size_slider.setPageStep(4)
         self._font_size_slider.setValue(self._font_preview_size)
@@ -508,8 +641,14 @@ class LivePreviewWindow(QMainWindow):
         if source_state == self._source_state:
             return
 
+        source_names = [_svg_source_name(self._svg_dir, path) for path in _iter_svg_files(self._svg_dir)]
+        if source_names == list(self._cards.keys()):
+            for card in self._cards.values():
+                card.refresh_source_preview()
+        else:
+            self._reload_cards()
+
         self._source_state = source_state
-        self._reload_cards()
         self._schedule_rebuild(reason)
 
     def _schedule_rebuild(self, reason: str) -> None:
@@ -530,7 +669,7 @@ class LivePreviewWindow(QMainWindow):
 
     def _start_background_build(self) -> None:
         thread = QThread(self)
-        worker = BuildWorker(self._config)
+        worker = BuildWorker(self._config, dict(self._icon_cache))
         worker.moveToThread(thread)
 
         self._build_thread = thread
@@ -545,7 +684,7 @@ class LivePreviewWindow(QMainWindow):
         thread.start()
 
     @Slot(object, object)
-    def _handle_build_result(self, snapshot: BuildSnapshot | None, error_text: str | None) -> None:
+    def _handle_build_result(self, result: BuildResult | None, error_text: str | None) -> None:
         self._build_in_flight = False
 
         if error_text is not None:
@@ -555,12 +694,18 @@ class LivePreviewWindow(QMainWindow):
             if os.environ.get("QT_QPA_PLATFORM") != "offscreen":
                 QMessageBox.warning(self, "Build Failed", error_text)
         else:
-            assert snapshot is not None
+            assert result is not None
+            snapshot = result.snapshot
+            self._icon_cache = result.cache
             self._reload_font(snapshot)
             self._apply_snapshot(snapshot)
             self._successful_builds += 1
-            self._append_log(f"Build complete: {snapshot.font_path.name}")
-            self._set_build_progress_complete(f"Build complete: {snapshot.font_path.name}")
+            self._append_log(
+                f"Build complete: {snapshot.font_path.name} in {snapshot.duration_ms} ms ({snapshot.cache_hits}/{snapshot.total_icons} cached)"
+            )
+            self._set_build_progress_complete(
+                f"Build complete in {snapshot.duration_ms} ms ({snapshot.cache_hits}/{snapshot.total_icons} cached)"
+            )
             if os.environ.get("ICONFONTER_DEMO_EXIT_ON_FIRST_BUILD") == "1" and self._successful_builds >= 1:
                 self._exit_after_build = True
 
