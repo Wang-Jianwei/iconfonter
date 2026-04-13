@@ -397,7 +397,7 @@ class IconCard(QFrame):
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
 
         svg_caption = QLabel("SVG")
-        font_caption = QLabel("Font")
+        font_caption = QLabel("Font (Bold)")
         svg_caption.setAlignment(Qt.AlignmentFlag.AlignCenter)
         font_caption.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
@@ -472,9 +472,10 @@ class IconCard(QFrame):
             return
 
         font = QFont(family_name, self._font_point_size)
+        font.setBold(True)
         self._font_preview.setFont(font)
         self._font_preview.setText(chr(codepoint))
-        self._meta_label.setText(f"U+{codepoint:04X}")
+        self._meta_label.setText(f"U+{codepoint:04X} · Bold face")
 
 
 class LivePreviewWindow(QMainWindow):
@@ -489,6 +490,7 @@ class LivePreviewWindow(QMainWindow):
             output_dir=self._output_dir,
             family_name="DemoIcons",
             config_file=self._config_file,
+            font_container="ttc",
             generate_preview=False,
         )
         self._watcher = QFileSystemWatcher(self)
@@ -576,7 +578,7 @@ class LivePreviewWindow(QMainWindow):
         info_title.setStyleSheet("font-size: 16px; font-weight: 700; color: #102530;")
         self._font_path_label.setWordWrap(True)
         self._header_path_label.setWordWrap(True)
-        self._font_path_label.setText(f"Font: {self._output_dir / 'DemoIcons.ttf'}")
+        self._font_path_label.setText(f"Font: {self._output_dir / self._config.effective_font_file_name}")
         self._header_path_label.setText(f"Header: {self._output_dir / 'demoicons.h'}")
 
         self._log.setReadOnly(True)

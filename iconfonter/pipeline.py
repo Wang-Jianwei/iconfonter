@@ -86,6 +86,7 @@ def run(config: FontConfig) -> None:
 
 def build_font_file(icons: list[IconData], config: FontConfig) -> Path:
     font_path = config.output_dir / config.effective_font_file_name
+    _remove_stale_font_outputs(config, font_path)
     container = config.font_container.lower()
     if container == "ttf":
         ttfont = compile_ttf(build_ufo(icons, config))
@@ -158,6 +159,13 @@ def _collection_face_configs(config: FontConfig) -> list[FontConfig]:
         replace(config, style_name="Regular", font_weight=400),
         replace(config, style_name="Bold", font_weight=700),
     ]
+
+
+def _remove_stale_font_outputs(config: FontConfig, font_path: Path) -> None:
+    for suffix in (".ttf", ".ttc"):
+        candidate = config.output_dir / f"{config.family_name}{suffix}"
+        if candidate != font_path and candidate.exists():
+            candidate.unlink()
 
 
 def resolve_parallel_workers(configured_workers: int, pending_count: int) -> int:

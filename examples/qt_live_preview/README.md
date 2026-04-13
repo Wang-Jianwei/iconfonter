@@ -4,7 +4,7 @@
 
 - 监听一个 SVG 图标目录
 - 递归处理这个目录下的嵌套子文件夹
-- 当 SVG 变化时重建 TTF 图标字体
+- 当 SVG 变化时重建 TTC 图标字体
 - 在 Qt 应用里重新加载生成后的字体
 - 并排对比原始 SVG 预览和生成后的字体图标
 
@@ -13,7 +13,7 @@
 - `live_preview.py`：监听 `watched_icons/` 的 PySide6 应用
 - `icons.yaml`：用于稳定码点和 glyph 命名的示例配置文件
 - `watched_icons/`：可以实时修改的示例 SVG 图标目录，支持嵌套子文件夹
-- `generated/`：运行时生成 TTF / 头文件 / 映射文件的输出目录
+- `generated/`：运行时生成 TTC / 头文件 / 映射文件的输出目录
 
 ## 安装
 
@@ -47,7 +47,7 @@ python examples/qt_live_preview/live_preview.py
 每张卡片会显示：
 
 - 源 SVG 的渲染结果
-- 生成后的字体字形渲染结果
+- 生成后的粗体字形渲染结果
 - 分配到的 Unicode 码点
 
 SVG 预览背景会根据渲染后的图标颜色来选择，但始终是纯黑、纯白或纯灰的纯色面板，不会使用渐变。
@@ -61,6 +61,7 @@ SVG 预览背景会根据渲染后的图标颜色来选择，但始终是纯黑�
 ## 说明
 
 - 监听器会同时监控 SVG 目录和示例配置文件。
-- 字体构建运行在 Qt 的后台 worker 线程里，因此在重建 TTF 时窗口仍然保持响应。
+- 这个示例默认使用 TTC 输出，单个文件里同时包含 `Regular` 和 `Bold` 两个真实 face；预览卡片会明确请求 `Bold`，用来验证不会走 synthetic bold。
+- 字体构建运行在 Qt 的后台 worker 线程里，因此在重建字体文件时窗口仍然保持响应。
 - 这个应用使用的就是主工具同一条 `iconfonter.pipeline.run()` 代码路径。
 - 输出文件会写入 `examples/qt_live_preview/generated/`。
