@@ -14,8 +14,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from fontTools.pens.boundsPen import BoundsPen
+from fontTools.pens.svgPathPen import SVGPathPen
 from fontTools.svgLib.path import parse_path
 from picosvg.svg import SVG
+import pathops
 
 from iconfonter.config import FontConfig
 
@@ -156,6 +158,12 @@ def _validate_svg_text(svg_text: str, output_path: Path) -> None:
 def _convert_compat_output_to_picosvg(output_path: Path, svg_path: Path, config: FontConfig) -> str:
     candidate_path = output_path
     svg_text = _read_svg_text(output_path)
+    if _contains_clip_or_mask_reference(svg_text):
+        expanded_mask_input = output_path.with_name(f"{output_path.stem}.mask-expanded.svg")
+        expanded_mask_input.write_text(_expand_clip_and_mask_fills(svg_text), encoding="utf-8")
+        candidate_path = expanded_mask_input
+        svg_text = _read_svg_text(candidate_path)
+
     if _contains_pattern_fill(svg_text):
         expanded_pattern_input = output_path.with_name(f"{output_path.stem}.pattern-expanded.svg")
         expanded_pattern_input.write_text(_expand_pattern_fills(svg_text), encoding="utf-8")
@@ -205,6 +213,171 @@ def _expand_use_references(svg_text: str) -> str:
 def _contains_pattern_fill(svg_text: str) -> bool:
     root = ET.fromstring(svg_text)
     return any(_extract_fill_reference(element) is not None for element in root.iter())
+
+
+def _contains_clip_or_mask_reference(svg_text: str) -> bool:
+    root = ET.fromstring(svg_text)
+    return any(_extract_clip_reference(element) is not None or _extract_mask_reference(element) is not None for element in root.iter())
+
+
+def _expand_clip_and_mask_fills(svg_text: str) -> str:
+    root = ET.fromstring(svg_text)
+    namespace = _namespace_uri(root.tag)
+    if namespace is not None:
+        ET.register_namespace("", namespace)
+
+    clip_paths = {
+        element.attrib["id"]: element
+        for element in root.iter()
+        if _local_name(element.tag) == "clipPath" and element.attrib.get("id")
+    }
+    masks = {
+        element.attrib["id"]: element
+        for element in root.iter()
+        if _local_name(element.tag) == "mask" and element.attrib.get("id")
+    }
+    if not clip_paths and not masks:
+        return svg_text
+
+    _expand_clip_and_mask_in_parent(root, clip_paths, masks, root.tag)
+    _prune_clip_and_mask_defs(root)
+    return ET.tostring(root, encoding="unicode")
+
+
+def _expand_clip_and_mask_in_parent(
+    parent: ET.Element,
+    clip_paths: dict[str, ET.Element],
+    masks: dict[str, ET.Element],
+    sample_tag: str,
+) -> bool:
+    changed = False
+    index = 0
+    while index < len(parent):
+        child = parent[index]
+        replacements = _materialize_clip_or_mask(child, clip_paths, masks, sample_tag)
+        if replacements is not None:
+            tail = child.tail
+            parent.remove(child)
+            for offset, replacement in enumerate(replacements):
+                if offset == len(replacements) - 1:
+                    replacement.tail = tail
+                parent.insert(index + offset, replacement)
+            changed = True
+            index += len(replacements)
+            continue
+        if _expand_clip_and_mask_in_parent(child, clip_paths, masks, sample_tag):
+            changed = True
+        index += 1
+    return changed
+
+
+def _materialize_clip_or_mask(
+    element: ET.Element,
+    clip_paths: dict[str, ET.Element],
+    masks: dict[str, ET.Element],
+    sample_tag: str,
+) -> list[ET.Element] | None:
+    path = _element_to_pathops_path(element)
+    if path is None:
+        return None
+
+    clip_id = _extract_clip_reference(element)
+    if clip_id is not None and clip_id in clip_paths:
+        clip_path = _collect_geometry_path(clip_paths[clip_id])
+        if clip_path is not None:
+            clipped_path = _pathops_op(path, clip_path, pathops.PathOp.INTERSECTION)
+            if clipped_path is not None:
+                path = clipped_path
+
+    mask_id = _extract_mask_reference(element)
+    if mask_id is not None and mask_id in masks:
+        masked_path = _materialize_mask_path(path, masks[mask_id])
+        if masked_path is None:
+            return None
+        path = masked_path
+
+    if clip_id is None and mask_id is None:
+        return None
+
+    path_data = _pathops_path_to_svg(path)
+    if not path_data:
+        return None
+
+    replacement = ET.Element(_qualified_tag(sample_tag, "path"), {"d": path_data})
+    _copy_supported_group_attrs(element, replacement)
+    return [replacement]
+
+
+def _materialize_mask_path(subject_path: pathops.Path, mask: ET.Element) -> pathops.Path | None:
+    white_shapes: list[pathops.Path] = []
+    black_shapes: list[pathops.Path] = []
+    for child in mask:
+        child_path = _element_to_pathops_path(child)
+        if child_path is None:
+            continue
+        luminance = _mask_luminance(child)
+        if luminance is None:
+            return None
+        if luminance >= 0.5:
+            white_shapes.append(child_path)
+        else:
+            black_shapes.append(child_path)
+
+    if not white_shapes:
+        return None
+
+    white_union = _union_paths(white_shapes)
+    if white_union is None:
+        return None
+    result = _pathops_op(subject_path, white_union, pathops.PathOp.INTERSECTION)
+    if result is None:
+        return None
+
+    if black_shapes:
+        black_union = _union_paths(black_shapes)
+        if black_union is not None:
+            result = _pathops_op(result, black_union, pathops.PathOp.DIFFERENCE)
+            if result is None:
+                return None
+    return result
+
+
+def _mask_luminance(element: ET.Element) -> float | None:
+    style_map = _parse_style_map(element.attrib.get("style"))
+    fill_value = element.attrib.get("fill") or style_map.get("fill") or "#000000"
+    fill_opacity = element.attrib.get("fill-opacity") or style_map.get("fill-opacity") or "1"
+    opacity = element.attrib.get("opacity") or style_map.get("opacity") or "1"
+    rgb = _parse_color(fill_value)
+    fill_alpha = _parse_number(fill_opacity, 1.0)
+    overall_alpha = _parse_number(opacity, 1.0)
+    if rgb is None or fill_alpha is None or overall_alpha is None:
+        return None
+    red, green, blue = rgb
+    luminance = (0.2126 * red + 0.7152 * green + 0.0722 * blue) / 255.0
+    return luminance * max(0.0, min(1.0, fill_alpha)) * max(0.0, min(1.0, overall_alpha))
+
+
+def _union_paths(paths: list[pathops.Path]) -> pathops.Path | None:
+    if not paths:
+        return None
+    union_path = paths[0]
+    for current in paths[1:]:
+        merged = _pathops_op(union_path, current, pathops.PathOp.UNION)
+        if merged is None:
+            return None
+        union_path = merged
+    return union_path
+
+
+def _collect_geometry_path(container: ET.Element) -> pathops.Path | None:
+    collected: list[pathops.Path] = []
+    for child in container.iter():
+        if child is container:
+            continue
+        child_path = _element_to_pathops_path(child)
+        if child_path is not None:
+            collected.append(child_path)
+    return _union_paths(collected)
 
 
 def _expand_pattern_fills(svg_text: str) -> str:
@@ -639,6 +812,38 @@ def _extract_fill_reference(element: ET.Element) -> str | None:
     return None
 
 
+def _extract_clip_reference(element: ET.Element) -> str | None:
+    clip_path = element.attrib.get("clip-path")
+    if clip_path and clip_path.startswith("url(#") and clip_path.endswith(")"):
+        return clip_path[5:-1]
+
+    style = element.attrib.get("style")
+    if style:
+        for part in style.split(";"):
+            key, _, value = part.partition(":")
+            if key.strip() == "clip-path":
+                value = value.strip()
+                if value.startswith("url(#") and value.endswith(")"):
+                    return value[5:-1]
+    return None
+
+
+def _extract_mask_reference(element: ET.Element) -> str | None:
+    mask = element.attrib.get("mask")
+    if mask and mask.startswith("url(#") and mask.endswith(")"):
+        return mask[5:-1]
+
+    style = element.attrib.get("style")
+    if style:
+        for part in style.split(";"):
+            key, _, value = part.partition(":")
+            if key.strip() == "mask":
+                value = value.strip()
+                if value.startswith("url(#") and value.endswith(")"):
+                    return value[5:-1]
+    return None
+
+
 def _outline_clone_without_fill(element: ET.Element) -> ET.Element | None:
     stroke = element.attrib.get("stroke")
     style = element.attrib.get("style", "")
@@ -656,6 +861,15 @@ def _copy_supported_group_attrs(source: ET.Element, target: ET.Element) -> None:
         attr_value = source.attrib.get(attr_name)
         if attr_value is not None:
             target.attrib[attr_name] = attr_value
+
+
+def _prune_clip_and_mask_defs(root: ET.Element) -> None:
+    for defs in list(root.iter()):
+        if _local_name(defs.tag) != "defs":
+            continue
+        for child in list(defs):
+            if _local_name(child.tag) in {"clipPath", "mask"}:
+                defs.remove(child)
 
 
 def _prune_gradient_defs(root: ET.Element) -> None:
@@ -1080,6 +1294,111 @@ def _compute_element_bbox(element: ET.Element) -> tuple[float, float, float, flo
         return (left, bottom, right - left, top - bottom)
 
     return None
+
+
+def _element_to_pathops_path(element: ET.Element) -> pathops.Path | None:
+    path_data = _element_to_path_data(element)
+    if not path_data:
+        return None
+
+    path = pathops.Path()
+    parse_path(path_data, path.getPen())
+    path.fillType = _element_fill_type(element)
+    transform = _parse_transform_matrix(element.attrib.get("transform"))
+    if transform is not None:
+        path.transform(*transform)
+    return path
+
+
+def _element_to_path_data(element: ET.Element) -> str | None:
+    tag = _local_name(element.tag)
+    if tag == "path":
+        return element.attrib.get("d", "").strip() or None
+
+    if tag == "rect":
+        x = _parse_number(element.attrib.get("x"), 0.0)
+        y = _parse_number(element.attrib.get("y"), 0.0)
+        width = _parse_number(element.attrib.get("width"))
+        height = _parse_number(element.attrib.get("height"))
+        if None in {x, y, width, height}:
+            return None
+        return f"M{x:g} {y:g} H{x + width:g} V{y + height:g} H{x:g} Z"
+
+    if tag == "circle":
+        cx = _parse_number(element.attrib.get("cx"), 0.0)
+        cy = _parse_number(element.attrib.get("cy"), 0.0)
+        radius = _parse_number(element.attrib.get("r"))
+        if radius is None:
+            return None
+        return _build_circle_path(cx, cy, radius)
+
+    if tag == "ellipse":
+        cx = _parse_number(element.attrib.get("cx"), 0.0)
+        cy = _parse_number(element.attrib.get("cy"), 0.0)
+        rx = _parse_number(element.attrib.get("rx"))
+        ry = _parse_number(element.attrib.get("ry"))
+        if None in {rx, ry}:
+            return None
+        return (
+            f"M{cx + rx:g} {cy:g} "
+            f"A{rx:g} {ry:g} 0 1 0 {cx - rx:g} {cy:g} "
+            f"A{rx:g} {ry:g} 0 1 0 {cx + rx:g} {cy:g} Z"
+        )
+
+    if tag == "line":
+        x1 = _parse_number(element.attrib.get("x1"), 0.0)
+        y1 = _parse_number(element.attrib.get("y1"), 0.0)
+        x2 = _parse_number(element.attrib.get("x2"), 0.0)
+        y2 = _parse_number(element.attrib.get("y2"), 0.0)
+        return f"M{x1:g} {y1:g} L{x2:g} {y2:g}"
+
+    if tag in {"polygon", "polyline"}:
+        points = _parse_points_list(element.attrib.get("points"))
+        if not points:
+            return None
+        commands = [f"M{points[0][0]:g} {points[0][1]:g}"]
+        commands.extend(f"L{x:g} {y:g}" for x, y in points[1:])
+        if tag == "polygon":
+            commands.append("Z")
+        return " ".join(commands)
+
+    return None
+
+
+def _element_fill_type(element: ET.Element) -> pathops.FillType:
+    attrs = {_local_name(key): value for key, value in element.attrib.items()}
+    fill_rule = attrs.get("fill-rule") or attrs.get("clip-rule")
+    if fill_rule == "evenodd":
+        return pathops.FillType.EVEN_ODD
+    return pathops.FillType.WINDING
+
+
+def _pathops_op(left: pathops.Path, right: pathops.Path, op: pathops.PathOp) -> pathops.Path | None:
+    result = pathops.Path()
+    try:
+        left_contours = list(left.contours)
+        right_contours = list(right.contours)
+        if op == pathops.PathOp.INTERSECTION:
+            pathops.intersection(left_contours, right_contours, result.getPen())
+        elif op == pathops.PathOp.DIFFERENCE:
+            pathops.difference(left_contours, right_contours, result.getPen())
+        elif op == pathops.PathOp.UNION:
+            pathops.union(left_contours, right_contours, result.getPen())
+        elif op == pathops.PathOp.XOR:
+            pathops.xor(left_contours, right_contours, result.getPen())
+        else:
+            pathops.op(left, right, op, result.getPen())
+    except Exception:
+        return None
+    if not list(result.contours):
+        return None
+    return result
+
+
+def _pathops_path_to_svg(path: pathops.Path) -> str:
+    pen = SVGPathPen(None)
+    path.draw(pen)
+    return pen.getCommands().strip()
 
 
 def _parse_points_list(value: str | None) -> list[tuple[float, float]]:

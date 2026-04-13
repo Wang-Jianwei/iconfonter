@@ -11,6 +11,7 @@ from iconfonter.svg_compat import (
     CompatBackendOutputError,
     CompatBackendUnavailableError,
     _expand_gradient_fills,
+    _expand_clip_and_mask_fills,
     _resolve_gradient_definition,
     _resolve_inkscape_command,
     normalize_with_compat_backend,
@@ -135,6 +136,26 @@ def test_expand_gradient_fills_handles_spread_and_focus_without_backend(fixture_
     assert "clipPath" in expanded
 
 
+def test_expand_clip_and_mask_fills_materializes_clipped_geometry_without_backend() -> None:
+    expanded = _expand_clip_and_mask_fills((FIXTURES / "clipped.svg").read_text(encoding="utf-8"))
+    paths, _viewbox = extract_paths(expanded)
+
+    assert "clip-path" not in expanded
+    assert len(paths) == 1
+    assert paths[0].startswith("M78")
+    assert paths[0].count("C") >= 4
+
+
+def test_expand_clip_and_mask_fills_materializes_mask_hole_without_backend() -> None:
+    expanded = _expand_clip_and_mask_fills((FIXTURES / "masked.svg").read_text(encoding="utf-8"))
+    paths, _viewbox = extract_paths(expanded)
+
+    assert "mask=" not in expanded
+    assert len(paths) == 1
+    assert paths[0].startswith("M10")
+    assert "ZM68" in paths[0] or "ZM68.0" in paths[0]
+
+
 @pytest.mark.skipif(_resolve_inkscape_command() is None, reason="Inkscape is not installed")
 def test_run_inkscape_backend_real_file(tmp_path: Path) -> None:
     input_svg = tmp_path / "masked.svg"
@@ -196,6 +217,20 @@ def test_normalize_with_compat_backend_materializes_pattern_fill(tmp_path: Path)
 
     assert "url(#" not in normalized
     assert len(paths) > 10
+
+
+@pytest.mark.skipif(_resolve_inkscape_command() is None, reason="Inkscape is not installed")
+def test_normalize_with_compat_backend_materializes_mask_hole(tmp_path: Path) -> None:
+    svg_path = tmp_path / "masked.svg"
+    svg_path.write_text((FIXTURES / "masked.svg").read_text(encoding="utf-8"), encoding="utf-8")
+
+    normalized = normalize_with_compat_backend(svg_path, FontConfig(svg_dir=tmp_path))
+    paths, _viewbox = extract_paths(normalized)
+
+    assert "mask=" not in normalized
+    assert len(paths) == 1
+    assert paths[0].startswith("M10")
+    assert "M68" in paths[0]
 
 
 @pytest.mark.skipif(_resolve_inkscape_command() is None, reason="Inkscape is not installed")
