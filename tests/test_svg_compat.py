@@ -1,6 +1,7 @@
 from pathlib import Path
 import shutil
 import subprocess
+import xml.etree.ElementTree as ET
 
 import pytest
 
@@ -10,6 +11,7 @@ from iconfonter.svg_compat import (
     CompatBackendOutputError,
     CompatBackendUnavailableError,
     _expand_gradient_fills,
+    _resolve_gradient_definition,
     _resolve_inkscape_command,
     normalize_with_compat_backend,
     run_inkscape_backend,
@@ -108,6 +110,31 @@ def test_expand_gradient_fills_materializes_radial_gradient_without_backend() ->
     assert "fill-rule=\"evenodd\"" in expanded
 
 
+def test_resolve_gradient_definition_inherits_spread_transform_and_stops() -> None:
+    root = ET.fromstring((FIXTURES / "linear_gradient_repeat_inherit.svg").read_text(encoding="utf-8"))
+    gradients = {
+        element.attrib["id"]: element
+        for element in root.iter()
+        if element.attrib.get("id")
+    }
+
+    resolved = _resolve_gradient_definition("derived", gradients, {})
+
+    assert resolved is not None
+    assert resolved.kind == "linearGradient"
+    assert resolved.spread_method == "repeat"
+    assert len(resolved.stops) == 3
+    assert resolved.transform != (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
+
+
+@pytest.mark.parametrize("fixture_name", ["linear_gradient_repeat_inherit.svg", "radial_gradient_focal_reflect.svg"])
+def test_expand_gradient_fills_handles_spread_and_focus_without_backend(fixture_name: str) -> None:
+    expanded = _expand_gradient_fills((FIXTURES / fixture_name).read_text(encoding="utf-8"))
+
+    assert "fill=\"url(#" not in expanded
+    assert "clipPath" in expanded
+
+
 @pytest.mark.skipif(_resolve_inkscape_command() is None, reason="Inkscape is not installed")
 def test_run_inkscape_backend_real_file(tmp_path: Path) -> None:
     input_svg = tmp_path / "masked.svg"
@@ -142,10 +169,12 @@ def test_run_inkscape_backend_real_file(tmp_path: Path) -> None:
         "filtered.svg",
         "linear_gradient.svg",
         "linear_gradient_href.svg",
+        "linear_gradient_repeat_inherit.svg",
         "linear_gradient_transform.svg",
         "opacity.svg",
         "patterned.svg",
         "radial_gradient.svg",
+        "radial_gradient_focal_reflect.svg",
     ],
 )
 def test_normalize_with_compat_backend_handles_real_complex_vectors(fixture_name: str, tmp_path: Path) -> None:
@@ -172,7 +201,12 @@ def test_normalize_with_compat_backend_materializes_pattern_fill(tmp_path: Path)
 @pytest.mark.skipif(_resolve_inkscape_command() is None, reason="Inkscape is not installed")
 @pytest.mark.parametrize(
     "fixture_name",
-    ["linear_gradient.svg", "linear_gradient_href.svg", "linear_gradient_transform.svg"],
+    [
+        "linear_gradient.svg",
+        "linear_gradient_href.svg",
+        "linear_gradient_repeat_inherit.svg",
+        "linear_gradient_transform.svg",
+    ],
 )
 def test_normalize_with_compat_backend_materializes_linear_gradient_fill(fixture_name: str, tmp_path: Path) -> None:
     svg_path = tmp_path / fixture_name
@@ -186,9 +220,10 @@ def test_normalize_with_compat_backend_materializes_linear_gradient_fill(fixture
 
 
 @pytest.mark.skipif(_resolve_inkscape_command() is None, reason="Inkscape is not installed")
-def test_normalize_with_compat_backend_materializes_radial_gradient_fill(tmp_path: Path) -> None:
-    svg_path = tmp_path / "radial_gradient.svg"
-    svg_path.write_text((FIXTURES / "radial_gradient.svg").read_text(encoding="utf-8"), encoding="utf-8")
+@pytest.mark.parametrize("fixture_name", ["radial_gradient.svg", "radial_gradient_focal_reflect.svg"])
+def test_normalize_with_compat_backend_materializes_radial_gradient_fill(fixture_name: str, tmp_path: Path) -> None:
+    svg_path = tmp_path / fixture_name
+    svg_path.write_text((FIXTURES / fixture_name).read_text(encoding="utf-8"), encoding="utf-8")
 
     normalized = normalize_with_compat_backend(svg_path, FontConfig(svg_dir=tmp_path))
     paths, _viewbox = extract_paths(normalized)

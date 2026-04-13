@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 100 100">
+  <defs>
+    <linearGradient id="base" x1="10%" y1="0%" x2="30%" y2="0%" spreadMethod="repeat">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="50%" stop-color="#000000" />
+      <stop offset="100%" stop-color="#ffffff" />
+    </linearGradient>
+    <linearGradient id="derived" xlink:href="#base" gradientTransform="rotate(20 50 50)" />
+  </defs>
+  <rect x="10" y="10" width="80" height="80" fill="url(#derived)" />
+</svg>

@@ -40,9 +40,11 @@ def test_analyze_svg_features_detects_evenodd(tmp_path: Path) -> None:
         ("clipped.svg", "clipPath"),
         ("filtered.svg", "filter"),
         ("linear_gradient_href.svg", "linearGradient"),
+        ("linear_gradient_repeat_inherit.svg", "linearGradient"),
         ("linear_gradient.svg", "linearGradient"),
         ("opacity.svg", "opacity"),
         ("patterned.svg", "pattern"),
+        ("radial_gradient_focal_reflect.svg", "radialGradient"),
         ("radial_gradient.svg", "radialGradient"),
         ("image.svg", "image"),
         ("nested_use.svg", "nested-use"),
@@ -54,7 +56,10 @@ def test_analyze_svg_features_detects_complex_features(fixture_name: str, featur
     assert feature_name in features
 
 
-@pytest.mark.parametrize("fixture_name", ["linear_gradient_transform.svg", "radial_gradient.svg"])
+@pytest.mark.parametrize(
+    "fixture_name",
+    ["linear_gradient_repeat_inherit.svg", "linear_gradient_transform.svg", "radial_gradient.svg", "radial_gradient_focal_reflect.svg"],
+)
 def test_analyze_svg_features_detects_gradient_transforms(fixture_name: str) -> None:
     features = svg_normalize.analyze_svg_features(FIXTURES / fixture_name)
 

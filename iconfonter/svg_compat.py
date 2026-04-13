@@ -56,6 +56,7 @@ class _GradientStop:
 class _ResolvedGradient:
     kind: str
     units: str
+    spread_method: str
     attrs: dict[str, str]
     transform: tuple[float, float, float, float, float, float]
     stops: list[_GradientStop]
@@ -338,6 +339,7 @@ def _resolve_gradient_definition(
     resolved = _ResolvedGradient(
         kind=kind,
         units=attrs.get("gradientUnits", "objectBoundingBox"),
+        spread_method=_normalize_spread_method(attrs.get("spreadMethod")),
         attrs=attrs,
         transform=transform,
         stops=stops,
@@ -392,9 +394,12 @@ def _materialize_linear_gradient_fill(
 
     angle_deg = math.degrees(math.atan2(dy, dx))
     span = math.hypot(width, height) + max(width, height)
-    visible_length = _transformed_segment_length((x1, y1), (x2, y2), gradient.transform)
-    steps = max(24, min(96, int(max(length, visible_length) / 2)))
-    band_width = length / steps
+    coverage_start = -span
+    coverage_end = length + span
+    coverage_length = coverage_end - coverage_start
+    visible_length = _transformed_segment_length((coverage_start, 0.0), (coverage_end, 0.0), gradient.transform)
+    steps = max(24, min(128, int(max(coverage_length, visible_length) / 2)))
+    band_width = coverage_length / steps
 
     clip_id = f"iconfonter-linear-gradient-clip-{uuid.uuid4().hex}"
     clip_path = ET.Element(_qualified_tag(sample_tag, "clipPath"), {"id": clip_id})
@@ -418,9 +423,9 @@ def _materialize_linear_gradient_fill(
         gradient_group.attrib["transform"] = group_transform
 
     for step_index in range(steps):
-        band_start = step_index * band_width
-        band_center = (step_index + 0.5) / steps
-        darkness = _sample_gradient_darkness(stops, band_center)
+        band_start = coverage_start + step_index * band_width
+        band_center = band_start + band_width / 2
+        darkness = _sample_gradient_darkness(stops, band_center / length, gradient.spread_method)
         if darkness <= 0.02:
             continue
 
@@ -461,7 +466,7 @@ def _materialize_radial_gradient_fill(
     radial = _resolve_radial_gradient_geometry(gradient, bbox)
     if radial is None:
         return None
-    cx, cy, radius, focal_radius = radial
+    cx, cy, radius, fx, fy, focal_radius = radial
     if radius <= 1e-6:
         return None
 
@@ -469,9 +474,15 @@ def _materialize_radial_gradient_fill(
     if len(stops) < 2:
         return None
 
-    transformed_radius = _transformed_radial_extent(cx, cy, radius, gradient.transform)
-    steps = max(24, min(96, int(max(radius, transformed_radius) / 2)))
-    radial_step = max((radius - focal_radius) / steps, 1e-6)
+    gradient_span = max(radius - focal_radius, 1e-6)
+    coverage_radius = max(
+        radius,
+        _max_distance_to_bbox(cx, cy, bbox),
+        _max_distance_to_bbox(fx, fy, bbox),
+    )
+    transformed_radius = _transformed_radial_extent(cx, cy, coverage_radius, gradient.transform)
+    steps = max(24, min(128, int(max(coverage_radius, transformed_radius) / 2)))
+    radial_step = max((coverage_radius - focal_radius) / steps, 1e-6)
 
     clip_id = f"iconfonter-radial-gradient-clip-{uuid.uuid4().hex}"
     clip_path = ET.Element(_qualified_tag(sample_tag, "clipPath"), {"id": clip_id})
@@ -489,14 +500,24 @@ def _materialize_radial_gradient_fill(
 
     for step_index in range(steps):
         band_outer = focal_radius + (step_index + 1) * radial_step
-        band_center = (step_index + 0.5) / steps
-        darkness = _sample_gradient_darkness(stops, band_center)
+        band_center = focal_radius + (step_index + 0.5) * radial_step
+        raw_t = (band_center - focal_radius) / gradient_span
+        darkness = _sample_gradient_darkness(stops, raw_t, gradient.spread_method)
         if darkness <= 0.02:
             continue
 
         ring_width = max(0.35, radial_step * darkness)
         band_inner = max(focal_radius, band_outer - ring_width)
-        ring_path = _build_annulus_path(cx, cy, band_outer, band_inner)
+        outer_center = _resolve_radial_sample_center(fx, fy, cx, cy, (band_outer - focal_radius) / gradient_span, gradient.spread_method)
+        inner_center = _resolve_radial_sample_center(fx, fy, cx, cy, (band_inner - focal_radius) / gradient_span, gradient.spread_method)
+        ring_path = _build_annulus_path(
+            outer_center[0],
+            outer_center[1],
+            band_outer,
+            inner_center[0],
+            inner_center[1],
+            band_inner,
+        )
         ring = ET.Element(
             _qualified_tag(sample_tag, "path"),
             {
@@ -665,16 +686,24 @@ def _resolve_linear_gradient_vector(
 def _resolve_radial_gradient_geometry(
     gradient: _ResolvedGradient,
     bbox: tuple[float, float, float, float],
-) -> tuple[float, float, float, float] | None:
+) -> tuple[float, float, float, float, float, float] | None:
     units = gradient.units
     x, y, width, height = bbox
     cx = _resolve_gradient_coordinate(gradient.attrs.get("cx"), 0.5, x, width, units)
     cy = _resolve_gradient_coordinate(gradient.attrs.get("cy"), 0.5, y, height, units)
     radius = _resolve_radial_length(gradient.attrs.get("r"), 0.5, width, height, units)
+    fx = _resolve_gradient_coordinate(gradient.attrs.get("fx"), 0.5, x, width, units)
+    fy = _resolve_gradient_coordinate(gradient.attrs.get("fy"), 0.5, y, height, units)
     focal_radius = _resolve_radial_length(gradient.attrs.get("fr"), 0.0, width, height, units)
     if None in {cx, cy, radius, focal_radius}:
         return None
-    return (cx, cy, radius, focal_radius)
+    if gradient.attrs.get("fx") is None:
+        fx = cx
+    if gradient.attrs.get("fy") is None:
+        fy = cy
+    if fx is None or fy is None:
+        return None
+    return (cx, cy, radius, fx, fy, focal_radius)
 
 
 def _resolve_gradient_coordinate(
@@ -766,7 +795,8 @@ def _compute_stop_darkness(stop: ET.Element) -> float | None:
     return max(0.0, min(1.0, darkness))
 
 
-def _sample_gradient_darkness(stops: list[_GradientStop], t: float) -> float:
+def _sample_gradient_darkness(stops: list[_GradientStop], t: float, spread_method: str = "pad") -> float:
+    t = _normalize_gradient_position(t, spread_method)
     if t <= stops[0].offset:
         return stops[0].darkness
     if t >= stops[-1].offset:
@@ -785,20 +815,57 @@ def _sample_gradient_darkness(stops: list[_GradientStop], t: float) -> float:
     return stops[-1].darkness
 
 
-def _build_annulus_path(cx: float, cy: float, outer_radius: float, inner_radius: float) -> str:
-    outer = (
-        f"M {cx + outer_radius:g} {cy:g} "
-        f"A {outer_radius:g} {outer_radius:g} 0 1 0 {cx - outer_radius:g} {cy:g} "
-        f"A {outer_radius:g} {outer_radius:g} 0 1 0 {cx + outer_radius:g} {cy:g} Z"
-    )
+def _build_annulus_path(
+    outer_cx: float,
+    outer_cy: float,
+    outer_radius: float,
+    inner_cx: float,
+    inner_cy: float,
+    inner_radius: float,
+) -> str:
+    outer = _build_circle_path(outer_cx, outer_cy, outer_radius)
     if inner_radius <= 1e-6:
         return outer
-    inner = (
-        f"M {cx + inner_radius:g} {cy:g} "
-        f"A {inner_radius:g} {inner_radius:g} 0 1 0 {cx - inner_radius:g} {cy:g} "
-        f"A {inner_radius:g} {inner_radius:g} 0 1 0 {cx + inner_radius:g} {cy:g} Z"
-    )
+    inner = _build_circle_path(inner_cx, inner_cy, inner_radius)
     return f"{outer} {inner}"
+
+
+def _build_circle_path(cx: float, cy: float, radius: float) -> str:
+    return (
+        f"M {cx + radius:g} {cy:g} "
+        f"A {radius:g} {radius:g} 0 1 0 {cx - radius:g} {cy:g} "
+        f"A {radius:g} {radius:g} 0 1 0 {cx + radius:g} {cy:g} Z"
+    )
+
+
+def _normalize_spread_method(value: str | None) -> str:
+    if value in {"pad", "repeat", "reflect"}:
+        return value
+    return "pad"
+
+
+def _normalize_gradient_position(t: float, spread_method: str) -> float:
+    if spread_method == "repeat":
+        return t % 1.0
+    if spread_method == "reflect":
+        reflected = t % 2.0
+        return reflected if reflected <= 1.0 else 2.0 - reflected
+    return max(0.0, min(1.0, t))
+
+
+def _resolve_radial_sample_center(
+    fx: float,
+    fy: float,
+    cx: float,
+    cy: float,
+    t: float,
+    spread_method: str,
+) -> tuple[float, float]:
+    center_t = _normalize_gradient_position(t, spread_method)
+    return (
+        fx + (cx - fx) * center_t,
+        fy + (cy - fy) * center_t,
+    )
 
 
 def _transformed_segment_length(
@@ -825,6 +892,21 @@ def _transformed_radial_extent(
         _apply_matrix(transform, cx, cy - radius),
     ]
     return max(math.hypot(point[0] - center[0], point[1] - center[1]) for point in sample_points)
+
+
+def _max_distance_to_bbox(
+    cx: float,
+    cy: float,
+    bbox: tuple[float, float, float, float],
+) -> float:
+    x, y, width, height = bbox
+    corners = [
+        (x, y),
+        (x + width, y),
+        (x, y + height),
+        (x + width, y + height),
+    ]
+    return max(math.hypot(px - cx, py - cy) for px, py in corners)
 
 
 def _extract_href_reference(element: ET.Element) -> str | None:
