@@ -5,6 +5,7 @@ import subprocess
 import pytest
 
 from iconfonter.config import FontConfig
+from iconfonter.svg_normalize import extract_paths
 from iconfonter.svg_compat import (
     CompatBackendOutputError,
     CompatBackendUnavailableError,
@@ -124,6 +125,18 @@ def test_normalize_with_compat_backend_handles_real_complex_vectors(fixture_name
     normalized = normalize_with_compat_backend(svg_path, FontConfig(svg_dir=tmp_path))
 
     assert "<path" in normalized
+
+
+@pytest.mark.skipif(_resolve_inkscape_command() is None, reason="Inkscape is not installed")
+def test_normalize_with_compat_backend_materializes_pattern_fill(tmp_path: Path) -> None:
+    svg_path = tmp_path / "patterned.svg"
+    svg_path.write_text((FIXTURES / "patterned.svg").read_text(encoding="utf-8"), encoding="utf-8")
+
+    normalized = normalize_with_compat_backend(svg_path, FontConfig(svg_dir=tmp_path))
+    paths, _viewbox = extract_paths(normalized)
+
+    assert "url(#" not in normalized
+    assert len(paths) > 10
 
 
 @pytest.mark.skipif(_resolve_inkscape_command() is None, reason="Inkscape is not installed")
