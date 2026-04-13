@@ -1,0 +1,12 @@
+defaults:
+  header_namespace: Demo::Icons
+icons:
+  home:
+    glyph_name: home
+    codepoint: 0xE100
+  search:
+    glyph_name: search
+    codepoint: 0xE101
+  settings:
+    glyph_name: settings
+    codepoint: 0xE102

@@ -6,7 +6,7 @@ import logging
 import re
 from pathlib import Path
 
-from iconfonter.codegen import generate_cpp_header, generate_html_preview
+from iconfonter.codegen import generate_cmake_fragment, generate_cpp_header, generate_html_preview, generate_qt_resource
 from iconfonter.config import FontConfig, IconData, IconOverride
 from iconfonter.font_compiler import compile_ttf, save_ttf
 from iconfonter.icon_config import load_icon_config, parse_codepoint
@@ -71,10 +71,22 @@ def run(config: FontConfig) -> None:
     ttf_path = resolved_config.output_dir / f"{resolved_config.family_name}.ttf"
     save_ttf(ttfont, ttf_path)
 
+    header_path = resolved_config.output_dir / f"{resolved_config.family_name.lower()}.h"
+    cmake_path = resolved_config.output_dir / f"{resolved_config.family_name.lower()}.cmake"
+    qrc_path = resolved_config.output_dir / f"{resolved_config.family_name.lower()}.qrc"
+    mapping_path = resolved_config.effective_mapping_file
+
     if resolved_config.generate_header:
         header = generate_cpp_header(icons, resolved_config)
-        header_path = resolved_config.output_dir / f"{resolved_config.family_name.lower()}.h"
         header_path.write_text(header, encoding="utf-8")
+
+    if resolved_config.generate_qrc:
+        qrc = generate_qt_resource(resolved_config, ttf_path)
+        qrc_path.write_text(qrc, encoding="utf-8")
+
+    if resolved_config.generate_cmake:
+        cmake_fragment = generate_cmake_fragment(icons, resolved_config, ttf_path, header_path, mapping_path, qrc_path)
+        cmake_path.write_text(cmake_fragment, encoding="utf-8")
 
     if resolved_config.generate_preview:
         html = generate_html_preview(icons, resolved_config, ttf_path)

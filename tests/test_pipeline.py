@@ -25,13 +25,20 @@ def test_pipeline_generates_ttf_and_header(tmp_path: Path) -> None:
 
     ttf_path = output_dir / "TestIcons.ttf"
     header_path = output_dir / "testicons.h"
+    cmake_path = output_dir / "testicons.cmake"
+    qrc_path = output_dir / "testicons.qrc"
     preview_path = output_dir / "preview.html"
     mapping_path = output_dir / "icon-codepoints.json"
 
     assert ttf_path.exists()
     assert header_path.exists()
+    assert cmake_path.exists()
+    assert qrc_path.exists()
     assert preview_path.exists()
     assert mapping_path.exists()
+
+    cmake_text = cmake_path.read_text(encoding="utf-8")
+    qrc_text = qrc_path.read_text(encoding="utf-8")
 
     mapping = json.loads(mapping_path.read_text(encoding="utf-8"))
     ttfont = TTFont(str(ttf_path))
@@ -40,6 +47,8 @@ def test_pipeline_generates_ttf_and_header(tmp_path: Path) -> None:
     expected_icons = {"home", "search", "settings"}
     expected_codepoints = {int(mapping[name], 16) for name in expected_icons}
 
+    assert 'set(ICONFONTER_TESTICONS_FONT_FILE "${CMAKE_CURRENT_LIST_DIR}/TestIcons.ttf")' in cmake_text
+    assert '<qresource prefix="/iconfonter/TestIcons">' in qrc_text
     assert expected_codepoints <= set(cmap)
     assert expected_icons <= set(cmap.values())
 

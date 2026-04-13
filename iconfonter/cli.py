@@ -26,6 +26,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--temp-dir", type=Path, help="兼容后备后端中间文件目录")
     parser.add_argument("--keep-intermediate", action="store_true", help="保留兼容后备后端生成的中间 SVG")
     parser.add_argument("--no-header", action="store_true", help="不生成 C++ 头文件")
+    parser.add_argument("--no-cmake", action="store_true", help="不生成 CMake 集成片段")
+    parser.add_argument("--no-qrc", action="store_true", help="不生成 Qt 资源文件")
     parser.add_argument("--preview", action="store_true", help="生成 HTML 预览页")
     parser.add_argument("--namespace", default="IconFont", help="C++ 命名空间（默认: IconFont）")
     parser.add_argument("-v", "--verbose", action="store_true", help="输出调试日志")
@@ -55,6 +57,8 @@ def main() -> int:
         temp_dir=args.temp_dir,
         keep_intermediate=args.keep_intermediate,
         generate_header=not args.no_header,
+        generate_cmake=not args.no_cmake,
+        generate_qrc=not args.no_qrc,
         generate_preview=args.preview,
         header_namespace=args.namespace,
     )

@@ -22,6 +22,8 @@ class FontConfig:
     temp_dir: Path | None = None
     keep_intermediate: bool = False
     generate_header: bool = True
+    generate_cmake: bool = True
+    generate_qrc: bool = True
     generate_preview: bool = False
     header_namespace: str = "IconFont"
 
