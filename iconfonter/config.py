@@ -8,6 +8,7 @@ from pathlib import Path
 class FontConfig:
     svg_dir: Path
     output_dir: Path = Path("./output")
+    config_file: Path | None = None
     family_name: str = "IconFont"
     style_name: str = "Regular"
     upm: int = 1024
@@ -36,3 +37,9 @@ class IconData:
     codepoint: int
     paths: list[str]
     viewbox: tuple[float, float, float, float]
+
+
+@dataclass(frozen=True, slots=True)
+class IconOverride:
+    glyph_name: str | None = None
+    codepoint: int | None = None

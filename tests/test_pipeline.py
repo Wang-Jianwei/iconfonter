@@ -77,7 +77,7 @@ def test_pipeline_routes_masked_svg_with_mocked_compat_backend(monkeypatch, tmp_
     assert (output_dir / "CompatIcons.ttf").exists()
 
 
-@pytest.mark.parametrize("fixture_name", ["masked.svg", "clipped.svg", "patterned.svg", "image.svg"])
+@pytest.mark.parametrize("fixture_name", ["masked.svg", "clipped.svg", "filtered.svg", "opacity.svg", "patterned.svg", "image.svg", "nested_use.svg"])
 def test_pipeline_routes_complex_svg_with_mocked_compat_backend(monkeypatch, tmp_path: Path, fixture_name: str) -> None:
     fixtures = tmp_path / "fixtures"
     fixtures.mkdir()
@@ -136,3 +136,79 @@ def test_pipeline_handles_bitmap_svg_gracefully_with_inkscape(tmp_path: Path) ->
     ttfont = TTFont(str(output_dir / "CompatBitmap.ttf"))
     cmap = ttfont.getBestCmap()
     assert any(name == "home" for name in cmap.values())
+
+
+@pytest.mark.skipif(shutil.which("inkscape") is None and not Path(r"C:/Program Files/Inkscape/bin/inkscape.exe").exists(), reason="Inkscape is not installed")
+def test_pipeline_skips_nested_use_svg_and_keeps_valid_icons(tmp_path: Path) -> None:
+    fixtures = tmp_path / "fixtures"
+    fixtures.mkdir()
+    for fixture_name in ("home.svg", "nested_use.svg"):
+        (fixtures / fixture_name).write_text(
+            (FIXTURES / fixture_name).read_text(encoding="utf-8"),
+            encoding="utf-8",
+        )
+
+    output_dir = tmp_path / "dist"
+    run(FontConfig(svg_dir=fixtures, output_dir=output_dir, family_name="CompatNested"))
+
+    ttfont = TTFont(str(output_dir / "CompatNested.ttf"))
+    cmap = ttfont.getBestCmap()
+    assert any(name == "home" for name in cmap.values())
+    assert all(name != "nested_use" for name in cmap.values())
+
+
+def test_pipeline_applies_config_file_glyph_names_and_codepoints(tmp_path: Path) -> None:
+    fixtures = tmp_path / "fixtures"
+    fixtures.mkdir()
+    for fixture_name in ("home.svg", "search.svg"):
+        (fixtures / fixture_name).write_text(
+            (FIXTURES / fixture_name).read_text(encoding="utf-8"),
+            encoding="utf-8",
+        )
+
+    config_file = tmp_path / "icons.yaml"
+    config_file.write_text(
+        """
+icons:
+  home:
+    glyph_name: app-home
+    codepoint: 0xE120
+  search:
+    glyph_name: loupe
+""".strip(),
+        encoding="utf-8",
+    )
+
+    output_dir = tmp_path / "dist"
+    run(
+        FontConfig(
+            svg_dir=fixtures,
+            output_dir=output_dir,
+            family_name="ConfiguredIcons",
+            config_file=config_file,
+        )
+    )
+
+    header = (output_dir / "configuredicons.h").read_text(encoding="utf-8")
+    mapping = json.loads((output_dir / "icon-codepoints.json").read_text(encoding="utf-8"))
+    ttfont = TTFont(str(output_dir / "ConfiguredIcons.ttf"))
+    cmap = ttfont.getBestCmap()
+
+    assert "AppHome = 0xE120" in header
+    assert "Loupe = 0xE000" in header
+    assert mapping["home"] == "0xE120"
+    assert mapping["search"] == "0xE000"
+    assert cmap[0xE120] == "app_home"
+    assert cmap[0xE000] == "loupe"
+
+
+def test_pipeline_rejects_unknown_config_entries(tmp_path: Path) -> None:
+    fixtures = tmp_path / "fixtures"
+    fixtures.mkdir()
+    (fixtures / "home.svg").write_text((FIXTURES / "home.svg").read_text(encoding="utf-8"), encoding="utf-8")
+
+    config_file = tmp_path / "icons.json"
+    config_file.write_text('{"icons": {"missing": {"glyph_name": "nope"}}}', encoding="utf-8")
+
+    with pytest.raises(ValueError):
+        run(FontConfig(svg_dir=fixtures, output_dir=tmp_path / "dist", config_file=config_file))

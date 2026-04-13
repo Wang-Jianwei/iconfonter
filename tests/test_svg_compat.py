@@ -116,7 +116,7 @@ def test_run_inkscape_backend_real_file(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(_resolve_inkscape_command() is None, reason="Inkscape is not installed")
-@pytest.mark.parametrize("fixture_name", ["clipped.svg", "patterned.svg"])
+@pytest.mark.parametrize("fixture_name", ["clipped.svg", "filtered.svg", "opacity.svg", "patterned.svg"])
 def test_normalize_with_compat_backend_handles_real_complex_vectors(fixture_name: str, tmp_path: Path) -> None:
     svg_path = tmp_path / fixture_name
     svg_path.write_text((FIXTURES / fixture_name).read_text(encoding="utf-8"), encoding="utf-8")
@@ -130,6 +130,15 @@ def test_normalize_with_compat_backend_handles_real_complex_vectors(fixture_name
 def test_normalize_with_compat_backend_rejects_bitmap_output(tmp_path: Path) -> None:
     svg_path = tmp_path / "image.svg"
     svg_path.write_text((FIXTURES / "image.svg").read_text(encoding="utf-8"), encoding="utf-8")
+
+    with pytest.raises(CompatBackendOutputError):
+        normalize_with_compat_backend(svg_path, FontConfig(svg_dir=tmp_path))
+
+
+@pytest.mark.skipif(_resolve_inkscape_command() is None, reason="Inkscape is not installed")
+def test_normalize_with_compat_backend_rejects_nested_use_output(tmp_path: Path) -> None:
+    svg_path = tmp_path / "nested_use.svg"
+    svg_path.write_text((FIXTURES / "nested_use.svg").read_text(encoding="utf-8"), encoding="utf-8")
 
     with pytest.raises(CompatBackendOutputError):
         normalize_with_compat_backend(svg_path, FontConfig(svg_dir=tmp_path))

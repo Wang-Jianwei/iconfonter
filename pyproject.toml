@@ -13,6 +13,7 @@ authors = [
   { name = "GitHub Copilot" },
 ]
 dependencies = [
+  "PyYAML>=6.0",
   "fonttools>=4.0",
   "picosvg>=0.22",
   "ufoLib2>=0.17",

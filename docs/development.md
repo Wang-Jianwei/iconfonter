@@ -93,6 +93,7 @@ iconfonter/
 │   ├── pipeline.py             # 主管线编排：串联各阶段
 │   ├── svg_normalize.py        # SVG 规范化与特性分析
 │   ├── svg_compat.py           # 复杂 SVG 的兼容后备后端适配层
+│   ├── icon_config.py          # JSON/YAML 图标覆盖配置加载
 │   ├── ufo_builder.py          # UFO 构建（路径解析、坐标变换、glyph 创建）
 │   ├── font_compiler.py        # UFO → TTF 编译（调用 ufo2ft）
 │   ├── codegen.py              # C++ 头文件 / HTML 预览生成
@@ -135,6 +136,7 @@ class FontConfig:
     # 映射
     start_codepoint: int = 0xE000           # 起始 Unicode（Private Use Area）
     mapping_file: Path | None = None        # 码点映射文件（JSON），用于稳定输出
+    config_file: Path | None = None         # JSON/YAML 图标覆盖配置
     # SVG 兼容策略
     compatibility_mode: str = "auto"        # auto | pure | compat
     compat_backend: str | None = "inkscape" # 兼容后备后端名称
@@ -154,7 +156,22 @@ class IconData:
     codepoint: int
     paths: list[str]
     viewbox: tuple[float, float, float, float]
+
+
+@dataclass(frozen=True)
+class IconOverride:
+    glyph_name: str | None = None
+    codepoint: int | None = None
 ```
+
+### 5.1.1 `icon_config.py` — 图标覆盖配置
+
+- 接受 JSON 或 YAML 文件。
+- 顶层结构为 `icons: {source_name: {...}}`。
+- `source_name` 必须与 SVG 文件名去扩展名后的 stem 一致。
+- `glyph_name` 可选，用于覆盖导出的 glyph 名称；写入字体前仍会做合法化处理。
+- `codepoint` 可选，支持整数或 `0xE120` 形式的十六进制字符串。
+- 配置中出现不存在的图标名时，直接视为配置错误并终止。
 
 ### 5.2 `svg_normalize.py` — SVG 规范化
 
@@ -625,6 +642,8 @@ def main():
                         help="起始 Unicode 码点，十六进制（默认: E000）")
     parser.add_argument("--mapping", type=Path,
                         help="码点映射文件（JSON），用于固定图标 Unicode")
+    parser.add_argument("--config", type=Path,
+                        help="图标覆盖配置（JSON/YAML），可指定 glyph_name 与 codepoint")
     parser.add_argument("--compatibility-mode", default="auto",
                         choices=["auto", "pure", "compat"],
                         help="SVG 兼容模式：auto 自动路由，pure 仅走纯 Python 主路径，compat 强制走兼容后端")
@@ -652,6 +671,7 @@ def main():
         upm=args.upm,
         start_codepoint=args.start_codepoint,
         mapping_file=args.mapping,
+        config_file=args.config,
         compatibility_mode=args.compatibility_mode,
         compat_backend=args.compat_backend,
         compat_timeout_sec=args.compat_timeout,
@@ -775,7 +795,8 @@ BMP PUA:     U+E000 — U+F8FF    (6,400 个码点)
 
 码点分配规则：
 - 首次构建时，按文件名排序为未映射图标分配码点
-- 若提供 `mapping_file`，则优先使用显式映射，未分配项再从剩余 BMP PUA 中顺延分配
+- 若提供 `config_file` 中的显式 `codepoint`，则先为这些图标预留码点
+- 若提供 `mapping_file`，则优先复用已有稳定映射；未分配项再从剩余 BMP PUA 中顺延分配
 - 构建完成后应将最终映射持久化，后续新增图标只追加新码点，不重排旧图标
 
 这样可以同时满足：
@@ -834,6 +855,7 @@ BMP PUA:     U+E000 — U+F8FF    (6,400 个码点)
 # - 测试首次分配码点时生成稳定映射
 # - 测试新增 SVG 后旧图标码点不变
 # - 测试 mapping_file 中的冲突与越界校验
+# - 测试 config_file 显式码点预留不会污染自动分配顺序
 
 # test_svg_compat.py
 # - 测试 evenodd SVG 被正确路由到兼容后端
@@ -852,6 +874,8 @@ BMP PUA:     U+E000 — U+F8FF    (6,400 个码点)
 # - 验证 cmap 映射覆盖所有图标
 # - 验证单个损坏 SVG 被跳过，不影响其他图标输出
 # - 验证复杂 SVG 在安装兼容后端时可成功产出 glyph
+# - 验证 nested <use> 在兼容后端输出仍不可收敛时会被跳过
+# - 验证 config_file 可以覆盖 glyph_name 和 codepoint
 # - 验证 keep_intermediate 开关对中间文件清理行为的影响
 ```
 
@@ -875,6 +899,9 @@ python -m iconfonter ./icons -o ./dist -n MyIcons
 
 # 指定稳定码点映射文件
 python -m iconfonter ./icons --mapping ./icon-codepoints.json
+
+# 通过 JSON/YAML 覆盖 glyph 名称和码点
+python -m iconfonter ./icons --config ./icons.yaml
 
 # 自动兼容复杂 SVG（默认）
 python -m iconfonter ./icons --compatibility-mode auto

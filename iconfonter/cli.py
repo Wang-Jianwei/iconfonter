@@ -15,6 +15,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("svg_dir", type=Path, help="包含 SVG 图标的目录")
     parser.add_argument("-o", "--output", type=Path, default=Path("./output"), help="输出目录（默认: ./output）")
+    parser.add_argument("--config", type=Path, help="图标配置文件（JSON/YAML），用于自定义 glyph 名和码点")
     parser.add_argument("-n", "--name", default="IconFont", help="字体族名（默认: IconFont）")
     parser.add_argument("--upm", type=int, default=1024, help="Units Per Em（默认: 1024）")
     parser.add_argument("--start-codepoint", type=lambda value: int(value, 16), default=0xE000, help="起始 Unicode 码点，十六进制（默认: E000）")
@@ -43,6 +44,7 @@ def main() -> int:
     config = FontConfig(
         svg_dir=args.svg_dir,
         output_dir=args.output,
+        config_file=args.config,
         family_name=args.name,
         upm=args.upm,
         start_codepoint=args.start_codepoint,

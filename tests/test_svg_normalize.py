@@ -38,8 +38,11 @@ def test_analyze_svg_features_detects_evenodd(tmp_path: Path) -> None:
     ("fixture_name", "feature_name"),
     [
         ("clipped.svg", "clipPath"),
+        ("filtered.svg", "filter"),
+        ("opacity.svg", "opacity"),
         ("patterned.svg", "pattern"),
         ("image.svg", "image"),
+        ("nested_use.svg", "nested-use"),
     ],
 )
 def test_analyze_svg_features_detects_complex_features(fixture_name: str, feature_name: str) -> None:
