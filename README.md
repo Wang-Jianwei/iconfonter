@@ -23,9 +23,12 @@ python -m iconfonter ./icons -o ./dist -n MyIcons
 Per-icon glyph names and fixed codepoints can be supplied through a JSON or YAML config file:
 
 ```yaml
+defaults:
+	glyph_name_prefix: app-
+	header_namespace: UI::Icons
 icons:
 	home:
-		glyph_name: app-home
+		glyph_name: home
 		codepoint: 0xE120
 	search:
 		glyph_name: loupe
@@ -35,7 +38,11 @@ icons:
 python -m iconfonter ./icons -o ./dist -n MyIcons --config ./icons.yaml
 ```
 
+`defaults.glyph_name_prefix` is applied to all generated glyph names, and `defaults.header_namespace` overrides the generated C++ namespace for that config.
+
 Configured codepoints are reserved first. Remaining icons reuse stable values from `icon-codepoints.json`, and new icons receive the next free BMP PUA codepoint.
+
+For complex SVGs, the Inkscape compatibility path now also expands nested `<use>` / `<symbol>` references before the final picosvg normalization step.
 
 ## Development
 

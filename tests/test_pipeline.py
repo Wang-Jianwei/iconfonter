@@ -139,7 +139,7 @@ def test_pipeline_handles_bitmap_svg_gracefully_with_inkscape(tmp_path: Path) ->
 
 
 @pytest.mark.skipif(shutil.which("inkscape") is None and not Path(r"C:/Program Files/Inkscape/bin/inkscape.exe").exists(), reason="Inkscape is not installed")
-def test_pipeline_skips_nested_use_svg_and_keeps_valid_icons(tmp_path: Path) -> None:
+def test_pipeline_handles_nested_use_svg_with_inkscape(tmp_path: Path) -> None:
     fixtures = tmp_path / "fixtures"
     fixtures.mkdir()
     for fixture_name in ("home.svg", "nested_use.svg"):
@@ -154,7 +154,7 @@ def test_pipeline_skips_nested_use_svg_and_keeps_valid_icons(tmp_path: Path) -> 
     ttfont = TTFont(str(output_dir / "CompatNested.ttf"))
     cmap = ttfont.getBestCmap()
     assert any(name == "home" for name in cmap.values())
-    assert all(name != "nested_use" for name in cmap.values())
+    assert any(name == "nested_use" for name in cmap.values())
 
 
 def test_pipeline_applies_config_file_glyph_names_and_codepoints(tmp_path: Path) -> None:
@@ -169,12 +169,15 @@ def test_pipeline_applies_config_file_glyph_names_and_codepoints(tmp_path: Path)
     config_file = tmp_path / "icons.yaml"
     config_file.write_text(
         """
+defaults:
+    glyph_name_prefix: app-
+    header_namespace: UI::Icons
 icons:
-  home:
-    glyph_name: app-home
-    codepoint: 0xE120
-  search:
-    glyph_name: loupe
+    home:
+        glyph_name: home
+        codepoint: 0xE120
+    search:
+        glyph_name: loupe
 """.strip(),
         encoding="utf-8",
     )
@@ -194,12 +197,13 @@ icons:
     ttfont = TTFont(str(output_dir / "ConfiguredIcons.ttf"))
     cmap = ttfont.getBestCmap()
 
+    assert "namespace UI::Icons" in header
     assert "AppHome = 0xE120" in header
-    assert "Loupe = 0xE000" in header
+    assert "AppLoupe = 0xE000" in header
     assert mapping["home"] == "0xE120"
     assert mapping["search"] == "0xE000"
     assert cmap[0xE120] == "app_home"
-    assert cmap[0xE000] == "loupe"
+    assert cmap[0xE000] == "app_loupe"
 
 
 def test_pipeline_rejects_unknown_config_entries(tmp_path: Path) -> None:

@@ -167,7 +167,9 @@ class IconOverride:
 ### 5.1.1 `icon_config.py` — 图标覆盖配置
 
 - 接受 JSON 或 YAML 文件。
-- 顶层结构为 `icons: {source_name: {...}}`。
+- 顶层可包含 `defaults` 和 `icons` 两个对象；若省略 `icons`，则除 `defaults` 外的顶层键会按图标项解释。
+- `defaults.glyph_name_prefix` 可为整批图标追加统一前缀。
+- `defaults.header_namespace` 可覆盖生成头文件时使用的 C++ 命名空间。
 - `source_name` 必须与 SVG 文件名去扩展名后的 stem 一致。
 - `glyph_name` 可选，用于覆盖导出的 glyph 名称；写入字体前仍会做合法化处理。
 - `codepoint` 可选，支持整数或 `0xE120` 形式的十六进制字符串。
@@ -714,7 +716,7 @@ def main():
 | 层级 | 输入特征 | 处理方式 | 目标 |
 |------|----------|----------|------|
 | L1 | 普通 path、shape、transform、viewBox | picosvg 主路径 | 低依赖、快速、稳定 |
-| L2 | evenodd、clipPath、mask、复杂 `<use>` | 兼容后备后端预处理后，再走主流程 | 提高常见复杂 SVG 的可用率 |
+| L2 | evenodd、clipPath、mask、复杂 `<use>` | 兼容后备后端预处理后，再走主流程；必要时再做 `<use>/<symbol>` 内联展开 | 提高常见复杂 SVG 的可用率 |
 | L3 | 依赖滤镜、半透明叠加、位图混合等复杂效果 | 尽力而为；无法矢量保真时告警或跳过 | 明确能力边界，避免静默错误 |
 
 ### 6.1.2 自动路由规则
@@ -795,6 +797,7 @@ BMP PUA:     U+E000 — U+F8FF    (6,400 个码点)
 
 码点分配规则：
 - 首次构建时，按文件名排序为未映射图标分配码点
+- 若 `config_file.defaults.glyph_name_prefix` 存在，则对最终 glyph 名统一追加此前缀
 - 若提供 `config_file` 中的显式 `codepoint`，则先为这些图标预留码点
 - 若提供 `mapping_file`，则优先复用已有稳定映射；未分配项再从剩余 BMP PUA 中顺延分配
 - 构建完成后应将最终映射持久化，后续新增图标只追加新码点，不重排旧图标
@@ -860,6 +863,7 @@ BMP PUA:     U+E000 — U+F8FF    (6,400 个码点)
 # test_svg_compat.py
 # - 测试 evenodd SVG 被正确路由到兼容后端
 # - 测试 clipPath / mask SVG 通过兼容后端预处理后可继续构建
+# - 测试 compat 后处理可以展开 nested <use> / <symbol> 输出
 # - 测试 compat 模式下后端缺失时抛出明确异常
 # - 测试 Inkscape 命令构造、超时和非法输出处理
 ```
@@ -874,8 +878,8 @@ BMP PUA:     U+E000 — U+F8FF    (6,400 个码点)
 # - 验证 cmap 映射覆盖所有图标
 # - 验证单个损坏 SVG 被跳过，不影响其他图标输出
 # - 验证复杂 SVG 在安装兼容后端时可成功产出 glyph
-# - 验证 nested <use> 在兼容后端输出仍不可收敛时会被跳过
-# - 验证 config_file 可以覆盖 glyph_name 和 codepoint
+# - 验证 nested <use> 在 compat 后处理展开后可成功产出 glyph
+# - 验证 config_file 可以覆盖 glyph_name / codepoint / header_namespace
 # - 验证 keep_intermediate 开关对中间文件清理行为的影响
 ```
 
@@ -900,7 +904,7 @@ python -m iconfonter ./icons -o ./dist -n MyIcons
 # 指定稳定码点映射文件
 python -m iconfonter ./icons --mapping ./icon-codepoints.json
 
-# 通过 JSON/YAML 覆盖 glyph 名称和码点
+# 通过 JSON/YAML 覆盖 glyph 名称、码点和头文件命名空间
 python -m iconfonter ./icons --config ./icons.yaml
 
 # 自动兼容复杂 SVG（默认）

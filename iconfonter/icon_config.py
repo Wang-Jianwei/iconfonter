@@ -10,7 +10,14 @@ from iconfonter.config import IconOverride
 
 
 @dataclass(frozen=True, slots=True)
+class IconDefaults:
+    glyph_name_prefix: str = ""
+    header_namespace: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class IconConfig:
+    defaults: IconDefaults = field(default_factory=IconDefaults)
     icons: dict[str, IconOverride] = field(default_factory=dict)
 
 
@@ -24,7 +31,10 @@ def load_icon_config(path: Path | None) -> IconConfig:
     if not isinstance(data, dict):
         raise ValueError(f"Config file must contain an object at the root: {path}")
 
-    raw_icons = data.get("icons", data)
+    raw_defaults = data.get("defaults", {})
+    defaults = _parse_defaults(raw_defaults, path)
+
+    raw_icons = data["icons"] if "icons" in data else {key: value for key, value in data.items() if key != "defaults"}
     if not isinstance(raw_icons, dict):
         raise ValueError(f"Config file 'icons' field must be an object: {path}")
 
@@ -43,7 +53,27 @@ def load_icon_config(path: Path | None) -> IconConfig:
         codepoint = None if raw_codepoint is None else parse_codepoint(raw_codepoint)
         icons[source_name] = IconOverride(glyph_name=glyph_name, codepoint=codepoint)
 
-    return IconConfig(icons=icons)
+    return IconConfig(defaults=defaults, icons=icons)
+
+
+def _parse_defaults(raw_defaults: object, path: Path) -> IconDefaults:
+    if raw_defaults is None:
+        return IconDefaults()
+    if not isinstance(raw_defaults, dict):
+        raise ValueError(f"Config file 'defaults' field must be an object: {path}")
+
+    glyph_name_prefix = raw_defaults.get("glyph_name_prefix", "")
+    if not isinstance(glyph_name_prefix, str):
+        raise ValueError(f"glyph_name_prefix in defaults must be a string: {path}")
+
+    header_namespace = raw_defaults.get("header_namespace")
+    if header_namespace is not None and not isinstance(header_namespace, str):
+        raise ValueError(f"header_namespace in defaults must be a string: {path}")
+
+    return IconDefaults(
+        glyph_name_prefix=glyph_name_prefix,
+        header_namespace=header_namespace,
+    )
 
 
 def parse_codepoint(value: object) -> int:

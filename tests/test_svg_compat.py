@@ -136,9 +136,10 @@ def test_normalize_with_compat_backend_rejects_bitmap_output(tmp_path: Path) -> 
 
 
 @pytest.mark.skipif(_resolve_inkscape_command() is None, reason="Inkscape is not installed")
-def test_normalize_with_compat_backend_rejects_nested_use_output(tmp_path: Path) -> None:
+def test_normalize_with_compat_backend_handles_nested_use_output(tmp_path: Path) -> None:
     svg_path = tmp_path / "nested_use.svg"
     svg_path.write_text((FIXTURES / "nested_use.svg").read_text(encoding="utf-8"), encoding="utf-8")
 
-    with pytest.raises(CompatBackendOutputError):
-        normalize_with_compat_backend(svg_path, FontConfig(svg_dir=tmp_path))
+    normalized = normalize_with_compat_backend(svg_path, FontConfig(svg_dir=tmp_path))
+
+    assert "<path" in normalized

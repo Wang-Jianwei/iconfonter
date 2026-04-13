@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 import json
 import logging
 import re
@@ -23,10 +24,12 @@ def run(config: FontConfig) -> None:
     if not svg_files:
         raise FileNotFoundError(f"No SVG files found in {config.svg_dir}")
 
-    config.output_dir.mkdir(parents=True, exist_ok=True)
     icon_config = load_icon_config(config.config_file)
+    resolved_config = _apply_icon_config_defaults(config, icon_config)
+
+    resolved_config.output_dir.mkdir(parents=True, exist_ok=True)
     validate_icon_overrides(svg_files, icon_config.icons)
-    assignments = load_or_create_codepoint_map(svg_files, config, icon_config.icons)
+    assignments = load_or_create_codepoint_map(svg_files, resolved_config, icon_config.icons)
 
     icons: list[IconData] = []
     used_glyph_names: set[str] = set()
@@ -34,9 +37,9 @@ def run(config: FontConfig) -> None:
         override = icon_config.icons.get(svg_file.stem, IconOverride())
         try:
             features = analyze_svg_features(svg_file)
-            normalized = normalize_svg(svg_file, config, features=features)
+            normalized = normalize_svg(svg_file, resolved_config, features=features)
             paths, viewbox = extract_paths(normalized)
-            glyph_name = sanitize_glyph_name(override.glyph_name or svg_file.stem)
+            glyph_name = sanitize_glyph_name(_resolve_glyph_name(svg_file.stem, override, icon_config))
             if glyph_name in used_glyph_names:
                 raise ValueError(f"Duplicate glyph name after sanitization: {glyph_name}")
             used_glyph_names.add(glyph_name)
@@ -46,7 +49,7 @@ def run(config: FontConfig) -> None:
 
         logger.info(
             "Use %s path for %s",
-            "compat" if should_use_compat_backend(features, config) else "pure",
+            "compat" if should_use_compat_backend(features, resolved_config) else "pure",
             svg_file.name,
         )
         icons.append(
@@ -62,20 +65,20 @@ def run(config: FontConfig) -> None:
     if not icons:
         raise RuntimeError("No valid SVG icons were produced")
 
-    ufo_font = build_ufo(icons, config)
+    ufo_font = build_ufo(icons, resolved_config)
     ttfont = compile_ttf(ufo_font)
 
-    ttf_path = config.output_dir / f"{config.family_name}.ttf"
+    ttf_path = resolved_config.output_dir / f"{resolved_config.family_name}.ttf"
     save_ttf(ttfont, ttf_path)
 
-    if config.generate_header:
-        header = generate_cpp_header(icons, config)
-        header_path = config.output_dir / f"{config.family_name.lower()}.h"
+    if resolved_config.generate_header:
+        header = generate_cpp_header(icons, resolved_config)
+        header_path = resolved_config.output_dir / f"{resolved_config.family_name.lower()}.h"
         header_path.write_text(header, encoding="utf-8")
 
-    if config.generate_preview:
-        html = generate_html_preview(icons, config, ttf_path)
-        html_path = config.output_dir / "preview.html"
+    if resolved_config.generate_preview:
+        html = generate_html_preview(icons, resolved_config, ttf_path)
+        html_path = resolved_config.output_dir / "preview.html"
         html_path.write_text(html, encoding="utf-8")
 
 
@@ -152,3 +155,14 @@ def validate_icon_overrides(svg_files: list[Path], overrides: dict[str, IconOver
     unknown = sorted(set(overrides) - svg_names)
     if unknown:
         raise ValueError(f"Config file contains unknown icons: {', '.join(unknown)}")
+
+
+def _apply_icon_config_defaults(config: FontConfig, icon_config) -> FontConfig:
+    if icon_config.defaults.header_namespace is None:
+        return config
+    return replace(config, header_namespace=icon_config.defaults.header_namespace)
+
+
+def _resolve_glyph_name(source_name: str, override: IconOverride, icon_config) -> str:
+    base_name = override.glyph_name or source_name
+    return f"{icon_config.defaults.glyph_name_prefix}{base_name}"
