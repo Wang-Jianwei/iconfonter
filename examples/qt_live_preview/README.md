@@ -49,7 +49,7 @@ Each card shows:
 - the generated font glyph rendering
 - the assigned Unicode codepoint
 
-The SVG preview background is chosen from the rendered icon colors so very light artwork gets a dark backdrop and darker artwork gets a lighter one.
+The SVG preview background is chosen from the rendered icon colors, but it is always a solid black, white, or gray panel with no gradient.
 
 ## Notes
 

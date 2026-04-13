@@ -13,7 +13,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from PySide6.QtCore import QFileSystemWatcher, QObject, QPoint, QRect, QSize, QThread, QTimer, Qt, QUrl, Signal, Slot
-from PySide6.QtGui import QColor, QDesktopServices, QFont, QFontDatabase, QLinearGradient, QPainter, QPixmap
+from PySide6.QtGui import QColor, QDesktopServices, QFont, QFontDatabase, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
     QApplication,
@@ -221,11 +221,8 @@ class IconCard(QFrame):
         painter = QPainter(pixmap)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         preview_rect = pixmap.rect().adjusted(4, 4, -4, -4)
-        gradient = QLinearGradient(preview_rect.topLeft(), preview_rect.bottomRight())
-        gradient.setColorAt(0.0, palette.background.lighter(108))
-        gradient.setColorAt(1.0, palette.background.darker(112))
         painter.setPen(palette.accent)
-        painter.setBrush(gradient)
+        painter.setBrush(palette.background)
         painter.drawRoundedRect(preview_rect, 18, 18)
         painter.drawPixmap(0, 0, svg_pixmap)
         painter.end()
@@ -544,22 +541,19 @@ def _derive_preview_palette(svg_pixmap: QPixmap) -> PreviewPalette:
             alpha_sum += alpha
 
     if alpha_sum <= 0.0:
-        return PreviewPalette(background=QColor("#1D3445"), accent=QColor("#E3EDF3"))
+        return PreviewPalette(background=QColor("#7A7A7A"), accent=QColor("#D6D6D6"))
 
     dominant = QColor.fromRgbF(red_sum / alpha_sum, green_sum / alpha_sum, blue_sum / alpha_sum)
-    hue = dominant.hslHueF()
-    saturation = dominant.hslSaturationF()
-    if hue < 0.0:
-        hue = 0.58
-
-    contrast_hue = (hue + 0.5) % 1.0 if saturation >= 0.08 else 0.58
     luminance = _relative_luminance(dominant)
-    if luminance >= 0.58:
-        background = QColor.fromHslF(contrast_hue, max(0.16, min(0.34, saturation * 0.65 + 0.08)), 0.18)
-        accent = QColor.fromHslF(contrast_hue, 0.30, 0.44, 0.92)
+    if luminance >= 0.66:
+        background = QColor("#111111")
+        accent = QColor("#555555")
+    elif luminance <= 0.36:
+        background = QColor("#F2F2F2")
+        accent = QColor("#CFCFCF")
     else:
-        background = QColor.fromHslF(contrast_hue, max(0.08, min(0.20, saturation * 0.32 + 0.06)), 0.88)
-        accent = QColor.fromHslF(contrast_hue, 0.22, 0.72, 0.92)
+        background = QColor("#6E6E6E")
+        accent = QColor("#DADADA")
 
     return PreviewPalette(background=background, accent=accent)
 
