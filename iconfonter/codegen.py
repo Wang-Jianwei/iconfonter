@@ -9,14 +9,14 @@ from iconfonter.config import FontConfig, IconData
 
 
 def generate_cpp_header(icons: list[IconData], config: FontConfig) -> str:
+    namespace_parts = _split_cpp_namespace(config.header_namespace)
     lines = [
         "#pragma once",
         "",
         "#include <QString>",
         "#include <QChar>",
         "",
-        f"namespace {config.header_namespace} {{",
-        "",
+        *_namespace_open_lines(namespace_parts),
         f'constexpr const char* FONT_FAMILY = "{config.family_name}";',
         "",
         "enum class Icon : unsigned short {",
@@ -35,11 +35,28 @@ def generate_cpp_header(icons: list[IconData], config: FontConfig) -> str:
             "    return QString(QChar(static_cast<unsigned short>(icon)));",
             "}",
             "",
-            f"}}  // namespace {config.header_namespace}",
+            *_namespace_close_lines(namespace_parts),
             "",
         ]
     )
     return "\n".join(lines)
+
+
+def _split_cpp_namespace(namespace: str) -> list[str]:
+    parts = [part.strip() for part in namespace.split("::") if part.strip()]
+    return parts or [namespace]
+
+
+def _namespace_open_lines(namespace_parts: list[str]) -> list[str]:
+    lines: list[str] = []
+    for part in namespace_parts:
+        lines.append(f"namespace {part} {{")
+    lines.append("")
+    return lines
+
+
+def _namespace_close_lines(namespace_parts: list[str]) -> list[str]:
+    return [f"}}  // namespace {part}" for part in reversed(namespace_parts)]
 
 
 def generate_cmake_fragment(
