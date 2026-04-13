@@ -8,3 +8,4 @@ dist/
 examples/qt_live_preview/generated/*
 !examples/qt_live_preview/generated/.gitkeep
 .claude/settings.local.json
+.demo/
