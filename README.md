@@ -55,7 +55,7 @@ For complex SVGs, the Inkscape compatibility path now also expands nested `<use>
 ## Examples
 
 - `examples/qt_live_preview/`: a PySide6 Qt app that watches an SVG folder, rebuilds the font automatically, reloads the generated TTF, and shows source SVG vs final font icon side by side.
-- `examples/cmake_qt_widget_app/`: a Qt Widgets + CMake example that runs IconFonter during the build, compiles the generated header, and embeds the generated font through the generated `.qrc` file.
+- `examples/cmake_qt_widget_app/`: a Qt Widgets + CMake example aimed at Qt 5.12 + MinGW on Windows that runs IconFonter during the build, compiles the generated header, and embeds the generated font through the generated `.qrc` file.
 
 ## CMake Integration
 
