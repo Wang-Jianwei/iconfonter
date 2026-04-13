@@ -23,6 +23,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--compatibility-mode", default="auto", choices=["auto", "pure", "compat"], help="SVG 兼容模式")
     parser.add_argument("--compat-backend", default="inkscape", help="复杂 SVG 的兼容后备后端（默认: inkscape）")
     parser.add_argument("--compat-timeout", type=int, default=15, help="兼容后备后端单文件超时秒数（默认: 15）")
+    parser.add_argument("--parallel-workers", type=int, default=1, help="SVG 预处理并行工作线程数（默认: 1，0 表示自动）")
     parser.add_argument("--temp-dir", type=Path, help="兼容后备后端中间文件目录")
     parser.add_argument("--keep-intermediate", action="store_true", help="保留兼容后备后端生成的中间 SVG")
     parser.add_argument("--no-header", action="store_true", help="不生成 C++ 头文件")
@@ -54,6 +55,7 @@ def main() -> int:
         compatibility_mode=args.compatibility_mode,
         compat_backend=args.compat_backend,
         compat_timeout_sec=args.compat_timeout,
+        parallel_workers=args.parallel_workers,
         temp_dir=args.temp_dir,
         keep_intermediate=args.keep_intermediate,
         generate_header=not args.no_header,

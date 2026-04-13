@@ -20,6 +20,14 @@ winget install Inkscape.Inkscape
 python -m iconfonter ./icons -o ./dist -n MyIcons
 ```
 
+如果输入目录较大，可以通过 `--parallel-workers` 并行预处理 SVG。这个并行只作用于单图标的分析、规范化和路径提取阶段；最终 UFO/TTF 编译仍然是串行的。例如：
+
+```bash
+python -m iconfonter ./icons -o ./dist -n MyIcons --parallel-workers 4
+```
+
+将 `--parallel-workers` 设为 `0` 时，会自动按当前机器 CPU 数选择工作线程数，最多 4 个。
+
 默认情况下，输出目录会包含以下文件：
 
 - `MyIcons.ttf`

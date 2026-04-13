@@ -1,4 +1,5 @@
 from pathlib import Path
+from concurrent.futures import Future
 import json
 import shutil
 
@@ -6,7 +7,7 @@ from fontTools.ttLib import TTFont
 import pytest
 
 from iconfonter.config import FontConfig
-from iconfonter.pipeline import run
+from iconfonter.pipeline import resolve_parallel_workers, run
 
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -43,6 +44,7 @@ def test_pipeline_generates_ttf_and_header(tmp_path: Path) -> None:
     mapping = json.loads(mapping_path.read_text(encoding="utf-8"))
     ttfont = TTFont(str(ttf_path))
     cmap = ttfont.getBestCmap()
+    assert cmap is not None
 
     expected_icons = {"home", "search", "settings"}
     expected_codepoints = {int(mapping[name], 16) for name in expected_icons}
@@ -161,6 +163,7 @@ def test_pipeline_handles_bitmap_svg_gracefully_with_inkscape(tmp_path: Path) ->
 
     ttfont = TTFont(str(output_dir / "CompatBitmap.ttf"))
     cmap = ttfont.getBestCmap()
+    assert cmap is not None
     assert any(name == "home" for name in cmap.values())
 
 
@@ -179,6 +182,7 @@ def test_pipeline_handles_nested_use_svg_with_inkscape(tmp_path: Path) -> None:
 
     ttfont = TTFont(str(output_dir / "CompatNested.ttf"))
     cmap = ttfont.getBestCmap()
+    assert cmap is not None
     assert any(name == "home" for name in cmap.values())
     assert any(name == "nested_use" for name in cmap.values())
 
@@ -222,6 +226,7 @@ icons:
     mapping = json.loads((output_dir / "icon-codepoints.json").read_text(encoding="utf-8"))
     ttfont = TTFont(str(output_dir / "ConfiguredIcons.ttf"))
     cmap = ttfont.getBestCmap()
+    assert cmap is not None
 
     assert "namespace UI {" in header
     assert "namespace Icons {" in header
@@ -267,6 +272,7 @@ icons:
     mapping = json.loads((output_dir / "icon-codepoints.json").read_text(encoding="utf-8"))
     ttfont = TTFont(str(output_dir / "NestedIcons.ttf"))
     cmap = ttfont.getBestCmap()
+    assert cmap is not None
 
     assert "ActionsHome = 0xE000" in header
     assert "NavHome = 0xE120" in header
@@ -286,3 +292,72 @@ def test_pipeline_rejects_unknown_config_entries(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError):
         run(FontConfig(svg_dir=fixtures, output_dir=tmp_path / "dist", config_file=config_file))
+
+
+def test_resolve_parallel_workers_supports_auto_mode(monkeypatch) -> None:
+    monkeypatch.setattr("iconfonter.pipeline.os.cpu_count", lambda: 8)
+
+    assert resolve_parallel_workers(0, 6) == 4
+    assert resolve_parallel_workers(3, 6) == 3
+    assert resolve_parallel_workers(3, 1) == 1
+
+
+def test_pipeline_uses_parallel_executor_when_configured(monkeypatch, tmp_path: Path) -> None:
+    fixtures = tmp_path / "fixtures"
+    fixtures.mkdir()
+    for fixture_name in ("home.svg", "search.svg"):
+        (fixtures / fixture_name).write_text(
+            (FIXTURES / fixture_name).read_text(encoding="utf-8"),
+            encoding="utf-8",
+        )
+
+    executor_calls: list[tuple[int, str]] = []
+
+    class InlineExecutor:
+        def __init__(self, max_workers: int, thread_name_prefix: str) -> None:
+            executor_calls.append((max_workers, thread_name_prefix))
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb) -> None:
+            return None
+
+        def submit(self, fn, *args, **kwargs):
+            future = Future()
+            try:
+                future.set_result(fn(*args, **kwargs))
+            except Exception as exc:
+                future.set_exception(exc)
+            return future
+
+    monkeypatch.setattr("iconfonter.pipeline.ThreadPoolExecutor", InlineExecutor)
+
+    output_dir = tmp_path / "dist"
+    run(
+        FontConfig(
+            svg_dir=fixtures,
+            output_dir=output_dir,
+            family_name="ParallelIcons",
+            parallel_workers=2,
+        )
+    )
+
+    assert executor_calls == [(2, "iconfonter-pipeline")]
+    assert (output_dir / "ParallelIcons.ttf").exists()
+
+
+def test_pipeline_rejects_negative_parallel_workers(tmp_path: Path) -> None:
+    fixtures = tmp_path / "fixtures"
+    fixtures.mkdir()
+    (fixtures / "home.svg").write_text((FIXTURES / "home.svg").read_text(encoding="utf-8"), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="parallel_workers"):
+        run(
+            FontConfig(
+                svg_dir=fixtures,
+                output_dir=tmp_path / "dist",
+                family_name="BrokenParallel",
+                parallel_workers=-1,
+            )
+        )

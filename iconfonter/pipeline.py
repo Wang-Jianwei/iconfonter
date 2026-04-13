@@ -1,8 +1,10 @@
 from __future__ import annotations
 
-from dataclasses import replace
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass, replace
 import json
 import logging
+import os
 import re
 from pathlib import Path
 
@@ -14,6 +16,16 @@ from iconfonter.svg_normalize import analyze_svg_features, extract_paths, normal
 from iconfonter.ufo_builder import build_ufo
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True, slots=True)
+class ProcessedIconResult:
+    source_name: str
+    glyph_name: str
+    codepoint: int
+    paths: list[str]
+    viewbox: tuple[float, float, float, float]
+    used_compat: bool
 
 BMP_PUA_START = 0xE000
 BMP_PUA_END = 0xF8FF
@@ -30,39 +42,19 @@ def run(config: FontConfig) -> None:
 
     resolved_config.output_dir.mkdir(parents=True, exist_ok=True)
     validate_icon_overrides(source_names.values(), icon_config.icons)
-    assignments = load_or_create_codepoint_map(source_names.values(), resolved_config, icon_config.icons)
+    assignments = load_or_create_codepoint_map(list(source_names.values()), resolved_config, icon_config.icons)
 
-    icons: list[IconData] = []
-    used_glyph_names: set[str] = set()
-    for svg_file in svg_files:
-        source_name = source_names[svg_file]
-        override = icon_config.icons.get(source_name, IconOverride())
-        try:
-            features = analyze_svg_features(svg_file)
-            normalized = normalize_svg(svg_file, resolved_config, features=features)
-            paths, viewbox = extract_paths(normalized)
-            glyph_name = sanitize_glyph_name(_resolve_glyph_name(source_name, override, icon_config))
-            if glyph_name in used_glyph_names:
-                raise ValueError(f"Duplicate glyph name after sanitization: {glyph_name}")
-            used_glyph_names.add(glyph_name)
-        except Exception as exc:
-            logger.warning("Skip %s: %s", source_name, exc)
-            continue
-
-        logger.info(
-            "Use %s path for %s",
-            "compat" if should_use_compat_backend(features, resolved_config) else "pure",
-            source_name,
+    processed_icons = process_svg_icons(svg_files, source_names, resolved_config, icon_config.icons, assignments, icon_config)
+    icons = [
+        IconData(
+            source_name=processed.source_name,
+            glyph_name=processed.glyph_name,
+            codepoint=processed.codepoint,
+            paths=processed.paths,
+            viewbox=processed.viewbox,
         )
-        icons.append(
-            IconData(
-                source_name=source_name,
-                glyph_name=glyph_name,
-                codepoint=assignments[source_name],
-                paths=paths,
-                viewbox=viewbox,
-            )
-        )
+        for processed in processed_icons
+    ]
 
     if not icons:
         raise RuntimeError("No valid SVG icons were produced")
@@ -94,6 +86,93 @@ def run(config: FontConfig) -> None:
         html = generate_html_preview(icons, resolved_config, ttf_path)
         html_path = resolved_config.output_dir / "preview.html"
         html_path.write_text(html, encoding="utf-8")
+
+
+def process_svg_icons(
+    svg_files: list[Path],
+    source_names: dict[Path, str],
+    config: FontConfig,
+    overrides: dict[str, IconOverride],
+    assignments: dict[str, int],
+    icon_config,
+) -> list[ProcessedIconResult]:
+    worker_count = resolve_parallel_workers(config.parallel_workers, len(svg_files))
+    results: dict[str, ProcessedIconResult | Exception] = {}
+
+    if worker_count <= 1:
+        for svg_file in svg_files:
+            source_name = source_names[svg_file]
+            try:
+                results[source_name] = _process_svg_file(svg_file, source_name, config, overrides, assignments, icon_config)
+            except Exception as exc:
+                results[source_name] = exc
+    else:
+        with ThreadPoolExecutor(max_workers=worker_count, thread_name_prefix="iconfonter-pipeline") as executor:
+            futures = {
+                executor.submit(_process_svg_file, svg_file, source_names[svg_file], config, overrides, assignments, icon_config): source_names[svg_file]
+                for svg_file in svg_files
+            }
+            for future in as_completed(futures):
+                source_name = futures[future]
+                try:
+                    results[source_name] = future.result()
+                except Exception as exc:
+                    results[source_name] = exc
+
+    icons: list[ProcessedIconResult] = []
+    used_glyph_names: set[str] = set()
+    for svg_file in svg_files:
+        source_name = source_names[svg_file]
+        result = results[source_name]
+        if isinstance(result, Exception):
+            logger.warning("Skip %s: %s", source_name, result)
+            continue
+        if result.glyph_name in used_glyph_names:
+            logger.warning("Skip %s: Duplicate glyph name after sanitization: %s", source_name, result.glyph_name)
+            continue
+
+        used_glyph_names.add(result.glyph_name)
+        logger.info(
+            "Use %s path for %s",
+            "compat" if result.used_compat else "pure",
+            source_name,
+        )
+        icons.append(result)
+
+    return icons
+
+
+def resolve_parallel_workers(configured_workers: int, pending_count: int) -> int:
+    if configured_workers < 0:
+        raise ValueError("parallel_workers must be greater than or equal to 0")
+    if pending_count <= 1:
+        return pending_count
+    if configured_workers == 0:
+        return max(1, min(4, pending_count, os.cpu_count() or 1))
+    return min(configured_workers, pending_count)
+
+
+def _process_svg_file(
+    svg_file: Path,
+    source_name: str,
+    config: FontConfig,
+    overrides: dict[str, IconOverride],
+    assignments: dict[str, int],
+    icon_config,
+) -> ProcessedIconResult:
+    override = overrides.get(source_name, IconOverride())
+    features = analyze_svg_features(svg_file)
+    normalized = normalize_svg(svg_file, config, features=features)
+    paths, viewbox = extract_paths(normalized)
+    glyph_name = sanitize_glyph_name(_resolve_glyph_name(source_name, override, icon_config))
+    return ProcessedIconResult(
+        source_name=source_name,
+        glyph_name=glyph_name,
+        codepoint=assignments[source_name],
+        paths=paths,
+        viewbox=viewbox,
+        used_compat=should_use_compat_backend(features, config),
+    )
 
 
 def load_or_create_codepoint_map(
