@@ -4,11 +4,14 @@ This example shows a small Qt Widgets application that lets CMake call IconFonte
 
 ## Requirements
 
-- Qt 5.12 with MinGW
+- Qt 5.6 or newer with MinGW
+- A compiler with C++11 support or newer
 - CMake 3.16+
 - A Python interpreter that can import `iconfonter`
 
-The example CMakeLists also keeps Qt 6 compatibility, but the default integration target here is Qt 5.12 + MinGW on Windows.
+The example CMakeLists is written against Qt 5 APIs and keeps Qt 6 compatibility, but the intended floor is Qt 5.6 + MinGW on Windows.
+
+This repository was validated locally with Qt 5.14.2 + MinGW; the sample itself is intentionally limited to Qt 5.6-era APIs and C++11.
 
 ## Configure And Build
 
@@ -19,7 +22,7 @@ cmake -S examples/cmake_qt_widget_app -B build/cmake_qt_widget_app -G "MinGW Mak
 cmake --build build/cmake_qt_widget_app
 ```
 
-If your Qt 5.12 MinGW kit is installed in a different directory, replace `C:/Qt/5.12.12/mingw73_64` with the matching path.
+If your Qt MinGW kit is installed in a different directory, replace `C:/Qt/5.12.12/mingw73_64` with the matching path.
 
 By default the example prefers the repository-local `.venv` Python when it exists. If you want to force a different interpreter, add `-DICONFONTER_EXAMPLE_PYTHON_EXECUTABLE=...` during CMake configure.
 
@@ -35,5 +38,5 @@ If you add or remove SVG files under `icons/`, rerun the CMake configure step on
 ## What To Look At
 
 - `../../cmake/IconFonter.cmake`: helper function that wires IconFonter into `add_custom_command`
-- `CMakeLists.txt`: Qt 5.12 / MinGW-oriented integration, while still allowing Qt 6
+- `CMakeLists.txt`: C++11 + Qt 5.6+ / MinGW-oriented integration, while still allowing Qt 6
 - `main.cpp`: loads the generated font from the generated Qt resource and uses the generated header

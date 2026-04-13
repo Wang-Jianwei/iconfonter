@@ -12,6 +12,8 @@ def test_generate_cpp_header_uses_codepoints_and_namespace() -> None:
     header = generate_cpp_header(icons, FontConfig(svg_dir=".", header_namespace="UI::Icons"))
 
     assert "namespace UI::Icons" in header
+    assert "enum class Icon : unsigned short" in header
+    assert "QChar(static_cast<unsigned short>(icon))" in header
     assert "Home = 0xE000" in header
     assert "Search = 0xE001" in header
 

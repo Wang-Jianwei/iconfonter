@@ -19,7 +19,7 @@ def generate_cpp_header(icons: list[IconData], config: FontConfig) -> str:
         "",
         f'constexpr const char* FONT_FAMILY = "{config.family_name}";',
         "",
-        "enum class Icon : char32_t {",
+        "enum class Icon : unsigned short {",
     ]
 
     for index, icon in enumerate(icons):
@@ -32,7 +32,7 @@ def generate_cpp_header(icons: list[IconData], config: FontConfig) -> str:
             "};",
             "",
             "inline QString iconText(Icon icon) {",
-            "    return QString(QChar(static_cast<char16_t>(icon)));",
+            "    return QString(QChar(static_cast<unsigned short>(icon)));",
             "}",
             "",
             f"}}  // namespace {config.header_namespace}",
