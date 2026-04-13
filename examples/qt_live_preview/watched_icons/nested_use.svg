@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+  <defs>
+    <symbol id="dot">
+      <circle cx="10" cy="10" r="10" />
+    </symbol>
+    <g id="pair">
+      <use href="#dot" x="20" y="20" />
+      <use href="#dot" x="60" y="60" />
+    </g>
+  </defs>
+  <use href="#pair" />
+</svg>
