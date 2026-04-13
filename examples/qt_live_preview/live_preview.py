@@ -12,15 +12,16 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from PySide6.QtCore import QFileSystemWatcher, QObject, QThread, QTimer, Qt, QUrl, Signal, Slot
+from PySide6.QtCore import QFileSystemWatcher, QObject, QPoint, QRect, QSize, QThread, QTimer, Qt, QUrl, Signal, Slot
 from PySide6.QtGui import QColor, QDesktopServices, QFont, QFontDatabase, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
-    QGridLayout,
     QHBoxLayout,
     QLabel,
+    QLayout,
+    QLayoutItem,
     QMainWindow,
     QMessageBox,
     QPushButton,
@@ -77,6 +78,79 @@ def build_snapshot(config: FontConfig) -> BuildSnapshot:
     )
 
 
+class FlowLayout(QLayout):
+    def __init__(self, parent: QWidget | None = None, margin: int = 0, h_spacing: int = 14, v_spacing: int = 14) -> None:
+        super().__init__(parent)
+        self._items: list[QLayoutItem] = []
+        self._h_spacing = h_spacing
+        self._v_spacing = v_spacing
+        self.setContentsMargins(margin, margin, margin, margin)
+
+    def addItem(self, item: QLayoutItem) -> None:
+        self._items.append(item)
+
+    def count(self) -> int:
+        return len(self._items)
+
+    def itemAt(self, index: int) -> QLayoutItem | None:
+        if 0 <= index < len(self._items):
+            return self._items[index]
+        return None
+
+    def takeAt(self, index: int) -> QLayoutItem | None:
+        if 0 <= index < len(self._items):
+            return self._items.pop(index)
+        return None
+
+    def expandingDirections(self) -> Qt.Orientations:
+        return Qt.Orientation(0)
+
+    def hasHeightForWidth(self) -> bool:
+        return True
+
+    def heightForWidth(self, width: int) -> int:
+        return self._do_layout(QRect(0, 0, width, 0), test_only=True)
+
+    def setGeometry(self, rect: QRect) -> None:
+        super().setGeometry(rect)
+        self._do_layout(rect, test_only=False)
+
+    def sizeHint(self) -> QSize:
+        return self.minimumSize()
+
+    def minimumSize(self) -> QSize:
+        size = QSize()
+        for item in self._items:
+            size = size.expandedTo(item.minimumSize())
+        left, top, right, bottom = self.getContentsMargins()
+        size += QSize(left + right, top + bottom)
+        return size
+
+    def _do_layout(self, rect: QRect, test_only: bool) -> int:
+        left, top, right, bottom = self.getContentsMargins()
+        effective_rect = rect.adjusted(left, top, -right, -bottom)
+        x = effective_rect.x()
+        y = effective_rect.y()
+        line_height = 0
+
+        for item in self._items:
+            item_size = item.sizeHint()
+            next_x = x + item_size.width()
+            if x > effective_rect.x() and next_x > effective_rect.right() + 1:
+                x = effective_rect.x()
+                y += line_height + self._v_spacing
+                next_x = x + item_size.width()
+                line_height = 0
+
+            if not test_only:
+                item.setGeometry(QRect(QPoint(x, y), item_size))
+
+            x = next_x + self._h_spacing
+            line_height = max(line_height, item_size.height())
+
+        return y + line_height - rect.y() + bottom
+
+
 class IconCard(QFrame):
     def __init__(self, svg_path: Path, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -90,7 +164,9 @@ class IconCard(QFrame):
     def _setup_ui(self) -> None:
         self.setObjectName("iconCard")
         self.setFrameShape(QFrame.Shape.NoFrame)
-        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.setMinimumWidth(280)
+        self.setMaximumWidth(320)
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
 
         svg_caption = QLabel("SVG")
         font_caption = QLabel("Font")
@@ -174,7 +250,7 @@ class LivePreviewWindow(QMainWindow):
         self._successful_builds = 0
         self._cards: dict[str, IconCard] = {}
 
-        self._grid = QGridLayout()
+        self._cards_layout = FlowLayout(h_spacing=14, v_spacing=14)
         self._log = QTextEdit()
         self._status = QStatusBar()
         self._font_path_label = QLabel()
@@ -251,10 +327,8 @@ class LivePreviewWindow(QMainWindow):
         content_title.setStyleSheet("font-size: 18px; font-weight: 700; color: #102530;")
 
         grid_host = QWidget()
-        grid_host.setLayout(self._grid)
-        self._grid.setContentsMargins(0, 0, 0, 0)
-        self._grid.setHorizontalSpacing(14)
-        self._grid.setVerticalSpacing(14)
+        grid_host.setLayout(self._cards_layout)
+        self._cards_layout.setContentsMargins(0, 0, 0, 0)
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -321,8 +395,8 @@ class LivePreviewWindow(QMainWindow):
                 self._watcher.addPath(path)
 
     def _reload_cards(self) -> None:
-        while self._grid.count():
-            item = self._grid.takeAt(0)
+        while self._cards_layout.count():
+            item = self._cards_layout.takeAt(0)
             if item is None:
                 continue
             widget = item.widget()
@@ -330,11 +404,9 @@ class LivePreviewWindow(QMainWindow):
                 widget.deleteLater()
 
         self._cards.clear()
-        for index, svg_path in enumerate(sorted(self._svg_dir.glob("*.svg"))):
+        for svg_path in sorted(self._svg_dir.glob("*.svg")):
             card = IconCard(svg_path)
-            row = index // 3
-            column = index % 3
-            self._grid.addWidget(card, row, column)
+            self._cards_layout.addWidget(card)
             self._cards[svg_path.stem] = card
 
     def _open_path(self, path: Path) -> None:
